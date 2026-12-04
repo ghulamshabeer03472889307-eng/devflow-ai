@@ -310,10 +310,12 @@
                     <small class="muted">Just now · <span aria-hidden="true">🌐</span></small>
                   </div>
                   <span class="platform-dot platform-dot--fb" aria-hidden="true">f</span>
-                </header>
+                </header><div class="social-card__body" id="li-body">Your post preview will appear here as you type.</div>
+<div class="social-card__media" id="li-media" hidden><img id="li-image" alt="Post image preview" /></div>
                 <div class="social-card__body" id="fb-body">Your post preview will appear here as you type.</div>
                 <footer class="social-card__actions" aria-hidden="true">
-                  <span>👍 Like</span><span>💬 Comment</span><span>↪ Share</span>
+                  <span>👍 Like</span><span>💬 Comment</span><span>↪ Share</span><div class="social-card__body" id="fb-body">Your post preview will appear here as you type.</div>
+<div class="social-card__media" id="fb-media" hidden><img id="fb-image" alt="Post image preview" /></div>
                 </footer>
               </article>
             </div>
@@ -438,7 +440,16 @@
              ================================================= -->
         <section class="tab-panel" id="tab-portfolio" data-title="My Portfolio" data-subtitle="WordPress, WooCommerce and frontend work" aria-labelledby="portfolio-heading" hidden>
           <div class="portfolio-intro card">
-            <div>
+            <div><span>
+                <div class="portfolio-intro card">
+  <div>
+    <span class="owner-badge"><span class="owner-badge__dot" aria-hidden="true"></span>Ghulam Shabeer — WordPress, WooCommerce &amp; Frontend Developer</span>
+    <h2 id="portfolio-heading">Selected Projects</h2>
+    <p>WordPress, WooCommerce and modern frontend builds focused on speed, clean UI and conversions.</p>
+  </div>
+  <button class="btn btn--primary" type="button" data-open-modal="hire-modal">Contact / Hire Me</button>
+</div>
+            </span>
               <h2 id="portfolio-heading">Selected Projects</h2>
               <p>WordPress, WooCommerce and modern frontend builds focused on speed, clean UI and conversions.</p>
             </div>
@@ -555,7 +566,15 @@
           <label for="contact-name">Your name <span class="req">*</span></label>
           <input type="text" id="contact-name" name="name" maxlength="80" required />
           <span class="field-error" id="contact-name-error" role="alert"></span>
-        </div>
+        </div><div class="field">
+  <label for="post-image">Image <span class="muted">(optional)</span></label>
+  <input type="file" id="post-image" accept="image/*" />
+  <span class="field-error" id="post-image-error" role="alert"></span>
+  <div class="image-field" id="post-image-box" hidden>
+    <img class="image-field__preview" id="post-image-preview" alt="Selected post image preview" />
+    <button class="btn btn--ghost btn--sm" id="post-image-remove" type="button">Remove Image</button>
+  </div>
+</div>
         <div class="field">
           <label for="contact-email">Your email <span class="req">*</span></label>
           <input type="email" id="contact-email" name="email" required />

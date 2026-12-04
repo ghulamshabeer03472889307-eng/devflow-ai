@@ -165,7 +165,12 @@
     }
   };
 
-  /* Sanitizers make sure data read from localStorage or an imported file always has the expected shape. */
+  /* Sanitizers make sure data read from localStorage or an imported file always has the expe
+  cted shape. */
+  function sanitizeImage(v) {
+    const s = typeof v === 'string' ? v : '';
+    return /^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/.test(s) && s.length <= 400000 ? s : '';
+  }
   function sanitizePost(p) {
     if (!p || typeof p !== 'object') return null;
     const content = clamp(p.content, 3000).trim();
@@ -177,6 +182,7 @@
       headline: clamp(p.headline, 100),
       content,
       hashtags: clamp(p.hashtags, 200),
+      image: sanitizeImage(p.image),
       target: oneOf(p.target, ['linkedin', 'facebook'], 'linkedin'),
       status: oneOf(p.status, POST_STATUSES, 'Draft'),
       createdAt: validISO(p.createdAt),
@@ -184,23 +190,25 @@
     };
   }
 
-  function sanitizeJob(j) {
-    if (!j || typeof j !== 'object') return null;
-    const company = clamp(j.company, 80).trim();
-    const role = clamp(j.role, 80).trim();
-    if (!company || !role) return null;
-    const email = clamp(j.email, 120).trim();
+ function sanitizeProject(p) {
+    if (!p || typeof p !== 'object') return null;
+    const title = clamp(p.title, 80).trim();
+    if (!title) return null;
+    const tags = (Array.isArray(p.tags) ? p.tags : [])
+      .map((t) => clamp(t, 24).trim())
+      .filter(Boolean)
+      .slice(0, 8);
     return {
-      id: clamp(j.id, 40) || uid(),
-      company,
-      role,
-      link: normalizeUrl(j.link),
-      email: isEmail(email) ? email : '',
-      status: oneOf(j.status, JOB_STATUSES, 'Draft'),
-      subject: clamp(j.subject, 150),
-      pitch: clamp(j.pitch, 5000),
-      createdAt: validISO(j.createdAt),
-      updatedAt: validISO(j.updatedAt)
+      id: clamp(p.id, 40) || uid(),
+      title,
+      category: oneOf(p.category, CATEGORIES, 'frontend'),
+      label: clamp(p.label, 30),
+      emoji: clamp(p.emoji, 8),
+      thumb: oneOf(p.thumb, ['a', 'b', 'c', 'd'], ''),
+      description: clamp(p.description, 300),
+      tags,
+      url: normalizeUrl(p.url),
+      image: sanitizeImage(p.image)
     };
   }
 
