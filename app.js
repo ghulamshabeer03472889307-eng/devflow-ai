@@ -1,21 +1,22 @@
 /* =========================================================
-   DevFlow AI — app.js
+   DevFlow AI — app.js  (complete, clean version)
    Pure Vanilla JS. All data is stored in the browser's localStorage.
 
    Sections:
    0.  Config & constants
-   1.  Utilities
+   1.  Utilities (+ image resizer)
    2.  Storage layer + sanitizers
    3.  Toast, clipboard, external links
    4.  Theme (dark / light)
    5.  Navigation, mobile drawer, modals
    6.  Activity feed + Dashboard
-   7.  Social Post Studio
+   7.  Social Post Studio (+ optional image)
    8.  Job & Gmail Tracker
-   9.  Portfolio Showcase (preloaded demos + add / edit / delete)
+   9.  Portfolio Showcase (+ optional image)
    10. Contact / Hire Me modal
-   11. Export / Import JSON backup
-   12. Init
+   11. Smart Prompt Generator
+   12. Export / Import JSON backup
+   13. Init
    ========================================================= */
 (() => {
   'use strict';
@@ -30,7 +31,7 @@
   };
 
   const KEYS = {
-    theme: 'devflow_theme',        // stored as a plain string ("light" | "dark") — read by the inline script in <head>
+    theme: 'devflow_theme',        // plain string ("light" | "dark"), also read by the inline script in <head>
     posts: 'devflow_posts',
     jobs: 'devflow_jobs',
     projects: 'devflow_projects',
@@ -46,8 +47,7 @@
   const CATEGORY_EMOJI = { wordpress: '📰', woocommerce: '🛒', frontend: '⚡' };
   const CATEGORY_THUMB = { wordpress: 'b', woocommerce: 'a', frontend: 'c' };
 
-  /* Demo projects shown on first launch. Replace the URLs with your real live sites
-     (or edit them inside the app with the "Edit" button on each card). */
+  /* Demo projects shown on first launch. Edit them inside the app with the "Edit" button on each card. */
   const DEFAULT_PROJECTS = [
     {
       id: 'demo-wordpress', title: 'Agency Business Website', category: 'wordpress', emoji: '📰', thumb: 'b',
@@ -122,12 +122,14 @@
 
   /** Field error helpers. Error spans follow the pattern  #<input-id>-error  */
   function setError(input, msg) {
+    if (!input) return;
     const err = document.getElementById(input.id + '-error');
     if (err) err.textContent = msg;
     input.classList.add('is-invalid');
     input.setAttribute('aria-invalid', 'true');
   }
   function clearError(input) {
+    if (!input) return;
     const err = document.getElementById(input.id + '-error');
     if (err) err.textContent = '';
     input.classList.remove('is-invalid');
@@ -139,6 +141,69 @@
   function clearErrorOnInput(form) {
     form.addEventListener('input', (e) => {
       if (e.target.classList && e.target.classList.contains('is-invalid')) clearError(e.target);
+    });
+  }
+
+  /* ---------- Image helpers: resize + compress with an offscreen canvas ---------- */
+  const IMAGE_MAX_WIDTH = 600;      // px (small images are never enlarged)
+  const IMAGE_QUALITY = 0.8;        // JPEG / WebP quality
+  const IMAGE_MAX_CHARS = 250000;   // max stored size of one data URL (keeps localStorage safe)
+
+  // WebP where the browser can encode it, otherwise JPEG
+  const WEBP_SUPPORTED = (() => {
+    try { return document.createElement('canvas').toDataURL('image/webp').startsWith('data:image/webp'); }
+    catch (e) { return false; }
+  })();
+
+  /** Resolves with a compressed data URL (max 600px wide). Rejects with a friendly Error. */
+  function resizeImageFile(file) {
+    return new Promise((resolve, reject) => {
+      if (!file || !/^image\//.test(file.type)) { reject(new Error('Please choose an image file (PNG, JPG, WebP…).')); return; }
+      if (file.size > 25 * 1024 * 1024) { reject(new Error('That image is over 25 MB. Please pick a smaller one.')); return; }
+
+      const objectUrl = URL.createObjectURL(file);
+      const img = new Image();
+
+      img.onload = () => {
+        URL.revokeObjectURL(objectUrl);
+        try {
+          const srcW = img.naturalWidth || img.width;
+          const srcH = img.naturalHeight || img.height;
+          if (!srcW || !srcH) throw new Error('Could not read this image.');
+
+          const mime = WEBP_SUPPORTED ? 'image/webp' : 'image/jpeg';
+          let scale = Math.min(1, IMAGE_MAX_WIDTH / srcW);
+          let quality = IMAGE_QUALITY;
+
+          // Re-encode at lower quality (then smaller size) until it fits the storage budget
+          for (let attempt = 0; attempt < 8; attempt++) {
+            const w = Math.max(1, Math.round(srcW * scale));
+            const h = Math.max(1, Math.round(srcH * scale));
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            if (mime === 'image/jpeg') { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, w, h); } // JPEG has no transparency
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(img, 0, 0, w, h);
+
+            const out = canvas.toDataURL(mime, quality);
+            if (out.length <= IMAGE_MAX_CHARS) { resolve(out); return; }
+
+            if (quality > 0.5) quality = Math.max(0.5, +(quality - 0.1).toFixed(2));
+            else scale *= 0.85;
+          }
+          throw new Error('This image is still too large after compression. Try a simpler one.');
+        } catch (err) {
+          reject(err);
+        }
+      };
+
+      img.onerror = () => {
+        URL.revokeObjectURL(objectUrl);
+        reject(new Error('This image format is not supported. Try PNG, JPG or WebP.'));
+      };
+      img.src = objectUrl;
     });
   }
 
@@ -165,12 +230,15 @@
     }
   };
 
-  /* Sanitizers make sure data read from localStorage or an imported file always has the expe
-  cted shape. */
+  /* Sanitizers make sure data read from localStorage or an imported file always has the expected shape.
+     Old data without an "image" field is fine: it simply becomes "". */
+
+  /** Accepts only our own compressed data-URL images, and caps their size. */
   function sanitizeImage(v) {
     const s = typeof v === 'string' ? v : '';
     return /^data:image\/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$/.test(s) && s.length <= 400000 ? s : '';
   }
+
   function sanitizePost(p) {
     if (!p || typeof p !== 'object') return null;
     const content = clamp(p.content, 3000).trim();
@@ -190,25 +258,23 @@
     };
   }
 
- function sanitizeProject(p) {
-    if (!p || typeof p !== 'object') return null;
-    const title = clamp(p.title, 80).trim();
-    if (!title) return null;
-    const tags = (Array.isArray(p.tags) ? p.tags : [])
-      .map((t) => clamp(t, 24).trim())
-      .filter(Boolean)
-      .slice(0, 8);
+  function sanitizeJob(j) {
+    if (!j || typeof j !== 'object') return null;
+    const company = clamp(j.company, 80).trim();
+    const role = clamp(j.role, 80).trim();
+    if (!company || !role) return null;
+    const email = clamp(j.email, 120).trim();
     return {
-      id: clamp(p.id, 40) || uid(),
-      title,
-      category: oneOf(p.category, CATEGORIES, 'frontend'),
-      label: clamp(p.label, 30),
-      emoji: clamp(p.emoji, 8),
-      thumb: oneOf(p.thumb, ['a', 'b', 'c', 'd'], ''),
-      description: clamp(p.description, 300),
-      tags,
-      url: normalizeUrl(p.url),
-      image: sanitizeImage(p.image)
+      id: clamp(j.id, 40) || uid(),
+      company,
+      role,
+      link: normalizeUrl(j.link),
+      email: isEmail(email) ? email : '',
+      status: oneOf(j.status, JOB_STATUSES, 'Draft'),
+      subject: clamp(j.subject, 150),
+      pitch: clamp(j.pitch, 5000),
+      createdAt: validISO(j.createdAt),
+      updatedAt: validISO(j.updatedAt)
     };
   }
 
@@ -229,7 +295,8 @@
       thumb: oneOf(p.thumb, ['a', 'b', 'c', 'd'], ''),
       description: clamp(p.description, 300),
       tags,
-      url: normalizeUrl(p.url)
+      url: normalizeUrl(p.url),
+      image: sanitizeImage(p.image)
     };
   }
 
@@ -475,11 +542,18 @@
     error: $('#post-error'),
     list: $('#posts-list'),
     empty: $('#posts-empty'),
-    filter: $('#post-filter')
+    filter: $('#post-filter'),
+    // Optional image upload (present only if the HTML upgrade was applied)
+    image: $('#post-image'),
+    imageBox: $('#post-image-box'),
+    imagePreview: $('#post-image-preview'),
+    imageRemove: $('#post-image-remove')
   };
 
   let editingPostId = null;
   let editorStatus = 'Draft';
+  let postImage = '';          // compressed data URL of the attached image ('' = none)
+  let postImageBusy = false;   // true while an image is being compressed
   const PLACEHOLDER_TEXT = 'Your post preview will appear here as you type.';
 
   /** Escapes text and wraps #hashtags in a styled span. */
@@ -493,15 +567,15 @@
     return h ? `${c}\n\n${h}` : c;
   };
 
+  function statusClass(status) {
+    return 'badge--' + String(status).toLowerCase();
+  }
+
   function setEditorStatus(status) {
     editorStatus = status;
     P.status.value = status;
     P.badge.textContent = status;
     P.badge.className = 'badge ' + statusClass(status);
-  }
-
-  function statusClass(status) {
-    return 'badge--' + String(status).toLowerCase();
   }
 
   function updatePreview() {
@@ -530,6 +604,60 @@
     P.count.textContent = P.content.value.length;
   }
 
+  /** Shows / hides the attached image in the form and in both live preview cards. */
+  function setPostImage(dataUrl) {
+    postImage = dataUrl || '';
+    if (P.imageBox) P.imageBox.hidden = !postImage;
+
+    ['li', 'fb'].forEach((k) => {
+      const media = $('#' + k + '-media');
+      const img = $('#' + k + '-image');
+      if (!media || !img) return;
+      if (postImage) img.src = postImage;
+      else img.removeAttribute('src');
+      media.hidden = !postImage;
+    });
+
+    if (P.imagePreview) {
+      if (postImage) P.imagePreview.src = postImage;
+      else P.imagePreview.removeAttribute('src');
+    }
+    if (!postImage && P.image) P.image.value = '';
+  }
+
+  function bindPostImage() {
+    if (!P.image) return; // HTML upgrade not applied: skip safely
+
+    P.image.addEventListener('change', async () => {
+      clearError(P.image);
+      const file = P.image.files && P.image.files[0];
+      if (!file) return;
+      postImageBusy = true;
+      try {
+        setPostImage(await resizeImageFile(file));
+        if (editorStatus === 'Approved') {
+          setEditorStatus('Draft');
+          toast('Image changed. This post is a Draft again until you re-approve it.', 'info');
+        }
+      } catch (err) {
+        setError(P.image, err.message || 'Could not process this image.');
+        P.image.value = '';
+      } finally {
+        postImageBusy = false;
+      }
+    });
+
+    if (P.imageRemove) {
+      P.imageRemove.addEventListener('click', () => {
+        setPostImage('');
+        if (editorStatus === 'Approved') {
+          setEditorStatus('Draft');
+          toast('Image removed. This post is a Draft again until you re-approve it.', 'info');
+        }
+      });
+    }
+  }
+
   function setPreview(platform) {
     $$('[data-preview]').forEach((chip) => {
       const active = chip.dataset.preview === platform;
@@ -555,6 +683,8 @@
 
   function resetEditor() {
     P.form.reset();
+    if (P.image) clearError(P.image);
+    setPostImage('');
     P.author.value = state.profile.author;
     P.headline.value = state.profile.headline;
     editingPostId = null;
@@ -566,6 +696,10 @@
 
   /** Creates or updates the post currently in the editor. Returns the saved post or null. */
   function savePost(status) {
+    if (postImageBusy) {
+      toast('Your image is still being processed. Try again in a second.', 'info');
+      return null;
+    }
     const content = P.content.value.trim();
     if (!content) {
       showPostError('Please write your post content first.');
@@ -580,23 +714,38 @@
       headline: clamp(P.headline.value.trim(), 100),
       content: clamp(content, 3000),
       hashtags: clamp(P.hashtags.value.trim(), 200),
+      image: postImage,
       target: oneOf(P.target.value, ['linkedin', 'facebook'], 'linkedin'),
       status
     };
-
-    let post = state.posts.find((p) => p.id === editingPostId);
     const label = data.title || clamp(data.content, 40);
-    if (post) {
-      Object.assign(post, data, { updatedAt: now });
-      logActivity(`${status === 'Approved' ? 'Approved' : 'Updated'} post: ${label}`);
+
+    const existing = state.posts.find((p) => p.id === editingPostId);
+    let post;
+    let rollback;
+    if (existing) {
+      const before = { ...existing };
+      Object.assign(existing, data, { updatedAt: now });
+      post = existing;
+      rollback = () => Object.assign(existing, before);
     } else {
       post = { id: uid(), ...data, createdAt: now, updatedAt: now };
       state.posts.unshift(post);
+      rollback = () => { state.posts = state.posts.filter((p) => p !== post); };
+    }
+
+    // If localStorage is full, undo the change so memory and storage never disagree
+    if (!Store.set(KEYS.posts, state.posts)) {
+      rollback();
+      return null;
+    }
+
+    if (existing) {
+      logActivity(`${status === 'Approved' ? 'Approved' : 'Updated'} post: ${label}`);
+    } else {
       editingPostId = post.id;
       logActivity(`${status === 'Approved' ? 'Approved' : 'Saved draft'}: ${label}`);
     }
-
-    Store.set(KEYS.posts, state.posts);
     setEditorStatus(status);
     renderPosts();
     renderDashboard();
@@ -613,7 +762,7 @@
         return `<li class="item" data-id="${esc(p.id)}">
           <div class="item__main">
             <div class="item__title">${esc(title)} <span class="badge ${statusClass(p.status)}">${esc(p.status)}</span></div>
-            <div class="item__meta">${p.target === 'facebook' ? 'Facebook' : 'LinkedIn'} · Updated ${esc(formatDate(p.updatedAt))}</div>
+            <div class="item__meta">${p.target === 'facebook' ? 'Facebook' : 'LinkedIn'}${p.image ? ' · with image' : ''} · Updated ${esc(formatDate(p.updatedAt))}</div>
             <p class="item__excerpt">${esc(p.content)}</p>
           </div>
           <div class="item__actions">
@@ -640,6 +789,8 @@
     P.headline.value = post.headline || state.profile.headline;
     P.content.value = post.content;
     P.hashtags.value = post.hashtags;
+    if (P.image) { P.image.value = ''; clearError(P.image); }
+    setPostImage(post.image || '');
     clearPostError();
     setEditorStatus(post.status);
     setPreview(post.target);
@@ -661,7 +812,7 @@
         setPreview(P.target.value);
         return;
       }
-      if (e.target === P.status) return;
+      if (e.target === P.status || e.target === P.image) return; // image has its own handler
 
       if (e.target === P.content) clearPostError();
 
@@ -1016,7 +1167,8 @@
   const grid = $('#portfolio-grid');
   let projectFilter = 'all';
   let editingProjectId = null;
-  let PR = {}; // project modal elements (modal is created by JS below)
+  let projectImage = '';   // compressed data URL for the project being edited ('' = none)
+  let PR = {};             // project modal elements (the modal is created by JS below)
 
   function renderProjects() {
     const projects = state.projects.filter((p) => projectFilter === 'all' || p.category === projectFilter);
@@ -1026,8 +1178,13 @@
         const thumb = p.thumb || CATEGORY_THUMB[p.category] || 'd';
         const emoji = p.emoji || CATEGORY_EMOJI[p.category] || '🚀';
         const label = p.label ? `${CATEGORY_LABEL[p.category]} · ${p.label}` : CATEGORY_LABEL[p.category];
+        const image = p.image
+          ? `<img src="${esc(p.image)}" alt="${esc(p.title)} preview" loading="lazy" decoding="async" />`
+          : '';
         return `<article class="project-card" data-category="${esc(p.category)}" data-id="${esc(p.id)}">
-          <div class="project-card__thumb project-card__thumb--${esc(thumb)}" aria-hidden="true"><span>${esc(emoji)}</span></div>
+          <div class="project-card__thumb project-card__thumb--${esc(thumb)}${p.image ? ' has-image' : ''}">
+            <span aria-hidden="true">${esc(emoji)}</span>${image}
+          </div>
           <div class="project-card__body">
             <span class="badge badge--cat">${esc(label)}</span>
             <h3>${esc(p.title)}</h3>
@@ -1048,6 +1205,14 @@
         state.projects.length ? 'No projects in this category yet.' : 'No projects yet. Click “Add Project” to create your first one.'
       }</div>`;
     }
+
+    // If an image ever fails to load, fall back to the gradient + emoji banner
+    $$('.project-card__thumb.has-image img', grid).forEach((img) =>
+      img.addEventListener('error', () => {
+        img.parentElement.classList.remove('has-image');
+        img.remove();
+      }, { once: true })
+    );
   }
 
   function buildProjectModal() {
@@ -1099,6 +1264,16 @@
             <label for="project-tags">Tech stack <span class="muted">(comma separated)</span></label>
             <input type="text" id="project-tags" maxlength="200" placeholder="WordPress, Elementor, PHP" />
           </div>
+          <div class="field">
+            <label for="project-image">Project Logo or Screenshot <span class="muted">(optional)</span></label>
+            <input type="file" id="project-image" accept="image/*" />
+            <span class="field-error" id="project-image-error" role="alert"></span>
+            <div class="image-field" id="project-image-box" hidden>
+              <img class="image-field__preview" id="project-image-preview" alt="Selected project image preview" />
+              <button class="btn btn--ghost btn--sm" id="project-image-remove" type="button">Remove Image</button>
+            </div>
+            <small class="muted">Auto-resized to max 600px wide and compressed to fit in browser storage.</small>
+          </div>
           <div class="btn-row">
             <button class="btn btn--primary" id="project-save-btn" type="submit">Save Project</button>
             <button class="btn btn--ghost" type="button" data-close-modal>Cancel</button>
@@ -1117,10 +1292,44 @@
       url: $('#project-url', modal),
       description: $('#project-description', modal),
       tags: $('#project-tags', modal),
+      image: $('#project-image', modal),
+      imageBox: $('#project-image-box', modal),
+      imagePreview: $('#project-image-preview', modal),
+      imageRemove: $('#project-image-remove', modal),
       saveBtn: $('#project-save-btn', modal)
     };
     clearErrorOnInput(PR.form);
     PR.form.addEventListener('submit', onProjectSubmit);
+    PR.image.addEventListener('change', onProjectImageChange);
+    PR.imageRemove.addEventListener('click', () => setProjectImage(''));
+  }
+
+  /** Shows / hides the selected image in the modal. */
+  function setProjectImage(dataUrl) {
+    projectImage = dataUrl || '';
+    PR.imageBox.hidden = !projectImage;
+    if (projectImage) {
+      PR.imagePreview.src = projectImage;
+    } else {
+      PR.imagePreview.removeAttribute('src');
+      PR.image.value = '';
+    }
+  }
+
+  async function onProjectImageChange() {
+    clearError(PR.image);
+    const file = PR.image.files && PR.image.files[0];
+    if (!file) return;
+
+    PR.saveBtn.disabled = true; // block saving while the image is being compressed
+    try {
+      setProjectImage(await resizeImageFile(file));
+    } catch (err) {
+      setError(PR.image, err.message || 'Could not process this image.');
+      PR.image.value = ''; // keep any previous image, discard the failed file
+    } finally {
+      PR.saveBtn.disabled = false;
+    }
   }
 
   function openProjectModal(id) {
@@ -1130,6 +1339,7 @@
     editingProjectId = project ? project.id : null;
     PR.heading.textContent = project ? 'Edit Project' : 'Add Project';
     PR.saveBtn.textContent = project ? 'Update Project' : 'Save Project';
+    setProjectImage(project ? project.image : '');
 
     if (project) {
       PR.title.value = project.title;
@@ -1165,21 +1375,30 @@
       emoji: clamp(PR.emoji.value.trim(), 8),
       url,
       description: clamp(PR.description.value.trim(), 300),
-      tags
+      tags,
+      image: projectImage
     };
 
     const existing = state.projects.find((p) => p.id === editingProjectId);
+    let rollback;
     if (existing) {
+      const before = { ...existing };
       Object.assign(existing, data);
-      logActivity(`Updated project: ${data.title}`);
-      toast('Project updated');
+      rollback = () => Object.assign(existing, before);
     } else {
-      state.projects.unshift({ id: uid(), label: '', thumb: '', ...data });
-      logActivity(`Added project: ${data.title}`);
-      toast('Project added to your portfolio');
+      const created = { id: uid(), label: '', thumb: '', ...data };
+      state.projects.unshift(created);
+      rollback = () => { state.projects = state.projects.filter((p) => p !== created); };
     }
 
-    Store.set(KEYS.projects, state.projects);
+    // If localStorage is full, undo the change (Store.set already shows an error toast)
+    if (!Store.set(KEYS.projects, state.projects)) {
+      rollback();
+      return;
+    }
+
+    logActivity(`${existing ? 'Updated' : 'Added'} project: ${data.title}`);
+    toast(existing ? 'Project updated' : 'Project added to your portfolio');
     closeModal(PR.modal);
     renderProjects();
     renderDashboard();
@@ -1269,86 +1488,11 @@
   }
 
   /* ---------------------------------------------------------
-     11. EXPORT / IMPORT JSON BACKUP
-     --------------------------------------------------------- */
-  function exportData() {
-    const payload = {
-      app: 'DevFlow AI',
-      version: 1,
-      exportedAt: nowISO(),
-      data: {
-        posts: state.posts,
-        jobs: state.jobs,
-        projects: state.projects,
-        activity: state.activity,
-        profile: state.profile
-      }
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `devflow-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1500);
-    toast('Backup downloaded');
-  }
-
-  async function importData(file) {
-    if (!file) return;
-    if (file.size > 5 * 1024 * 1024) { toast('That file is too large for a DevFlow backup.', 'error'); return; }
-
-    let parsed;
-    try {
-      parsed = JSON.parse(await file.text());
-    } catch (e) {
-      toast('Import failed: this is not a valid JSON file.', 'error', 4000);
-      return;
-    }
-    if (!parsed || parsed.app !== 'DevFlow AI' || typeof parsed.data !== 'object' || !parsed.data) {
-      toast('Import failed: this is not a DevFlow AI backup.', 'error', 4000);
-      return;
-    }
-    if (!confirm('Import this backup? Data in the file will replace the matching data currently saved in this browser.')) return;
-
-    const d = parsed.data;
-    if (Array.isArray(d.posts)) state.posts = sanitizeList(d.posts, sanitizePost);
-    if (Array.isArray(d.jobs)) state.jobs = sanitizeList(d.jobs, sanitizeJob);
-    if (Array.isArray(d.projects)) state.projects = sanitizeList(d.projects, sanitizeProject);
-    if (Array.isArray(d.activity)) state.activity = sanitizeList(d.activity, sanitizeActivity).slice(0, CONFIG.maxActivity);
-    if (d.profile && typeof d.profile === 'object') {
-      state.profile = { author: clamp(d.profile.author, 60), headline: clamp(d.profile.headline, 100) };
-    }
-
-    Store.set(KEYS.posts, state.posts);
-    Store.set(KEYS.jobs, state.jobs);
-    Store.set(KEYS.projects, state.projects);
-    Store.set(KEYS.activity, state.activity);
-    Store.set(KEYS.profile, state.profile);
-
-    resetEditor();
-    resetJobForm();
-    renderAll();
-    logActivity('Imported a backup file');
-    toast('Backup imported successfully');
-  }
-
-  function bindBackup() {
-    const input = $('#import-file-input');
-    $('#export-data-btn').addEventListener('click', exportData);
-    $('#import-data-btn').addEventListener('click', () => input.click());
-    input.addEventListener('change', async () => {
-      await importData(input.files[0]);
-      input.value = ''; // allow importing the same file again
-    });
-  }  /* ---------------------------------------------------------
-     SMART PROMPT GENERATOR
+     11. SMART PROMPT GENERATOR
      --------------------------------------------------------- */
   function bindPromptGenerator() {
     const form = $('#prompt-form');
-    if (!form) return;
+    if (!form) return; // modal HTML not added: skip safely
     const typeEl = $('#prompt-type');
     const toneEl = $('#prompt-tone');
     const inputEl = $('#prompt-input');
@@ -1516,7 +1660,84 @@
   }
 
   /* ---------------------------------------------------------
-     12. INIT
+     12. EXPORT / IMPORT JSON BACKUP
+     --------------------------------------------------------- */
+  function exportData() {
+    const payload = {
+      app: 'DevFlow AI',
+      version: 1,
+      exportedAt: nowISO(),
+      data: {
+        posts: state.posts,
+        jobs: state.jobs,
+        projects: state.projects,
+        activity: state.activity,
+        profile: state.profile
+      }
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `devflow-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    toast('Backup downloaded');
+  }
+
+  async function importData(file) {
+    if (!file) return;
+    if (file.size > 25 * 1024 * 1024) { toast('That file is too large for a DevFlow backup.', 'error'); return; }
+
+    let parsed;
+    try {
+      parsed = JSON.parse(await file.text());
+    } catch (e) {
+      toast('Import failed: this is not a valid JSON file.', 'error', 4000);
+      return;
+    }
+    if (!parsed || parsed.app !== 'DevFlow AI' || typeof parsed.data !== 'object' || !parsed.data) {
+      toast('Import failed: this is not a DevFlow AI backup.', 'error', 4000);
+      return;
+    }
+    if (!confirm('Import this backup? Data in the file will replace the matching data currently saved in this browser.')) return;
+
+    const d = parsed.data;
+    if (Array.isArray(d.posts)) state.posts = sanitizeList(d.posts, sanitizePost);
+    if (Array.isArray(d.jobs)) state.jobs = sanitizeList(d.jobs, sanitizeJob);
+    if (Array.isArray(d.projects)) state.projects = sanitizeList(d.projects, sanitizeProject);
+    if (Array.isArray(d.activity)) state.activity = sanitizeList(d.activity, sanitizeActivity).slice(0, CONFIG.maxActivity);
+    if (d.profile && typeof d.profile === 'object') {
+      state.profile = { author: clamp(d.profile.author, 60), headline: clamp(d.profile.headline, 100) };
+    }
+
+    Store.set(KEYS.posts, state.posts);
+    Store.set(KEYS.jobs, state.jobs);
+    Store.set(KEYS.projects, state.projects);
+    Store.set(KEYS.activity, state.activity);
+    Store.set(KEYS.profile, state.profile);
+
+    resetEditor();
+    resetJobForm();
+    renderAll();
+    logActivity('Imported a backup file');
+    toast('Backup imported successfully');
+  }
+
+  function bindBackup() {
+    const input = $('#import-file-input');
+    $('#export-data-btn').addEventListener('click', exportData);
+    $('#import-data-btn').addEventListener('click', () => input.click());
+    input.addEventListener('change', async () => {
+      await importData(input.files[0]);
+      input.value = ''; // allow importing the same file again
+    });
+  }
+
+  /* ---------------------------------------------------------
+     13. INIT
      --------------------------------------------------------- */
   function renderAll() {
     renderActivity();
@@ -1575,26 +1796,38 @@
     });
   }
 
+  /** Runs one setup step. If it fails, the error is logged and the rest of the app keeps working. */
+  function safely(name, fn) {
+    try {
+      fn();
+    } catch (err) {
+      console.error(`[DevFlow AI] "${name}" failed:`, err);
+    }
+  }
+
   function init() {
     applyTheme(document.documentElement.getAttribute('data-theme') || 'light');
-    $('#year').textContent = new Date().getFullYear();
+    safely('footer year', () => { $('#year').textContent = new Date().getFullYear(); });
 
     loadState();
-    bindGlobal();
-    bindSocial();
-    bindJobs();
-    bindPortfolio();
-    bindContact();
-    bindBackup();
 
-    resetEditor();      // fills name/headline from the saved profile and draws the empty preview
-    resetJobForm();
-    renderAll();
+    safely('global handlers', bindGlobal);
+    safely('social studio', bindSocial);
+    safely('post image', bindPostImage);
+    safely('job tracker', bindJobs);
+    safely('portfolio', bindPortfolio);
+    safely('contact form', bindContact);
+    safely('prompt generator', bindPromptGenerator);
+    safely('backup', bindBackup);
+
+    safely('initial editor', resetEditor);   // fills name/headline from the saved profile and draws the empty preview
+    safely('initial job form', resetJobForm);
+    safely('initial render', renderAll);
 
     // Refresh relative times ("5m ago") once a minute
-    setInterval(renderActivity, 60000);
+    setInterval(() => safely('activity refresh', renderActivity), 60000);
 
-    showTab(location.hash.replace('#', '') || 'dashboard', { updateHash: false });
+    safely('initial tab', () => showTab(location.hash.replace('#', '') || 'dashboard', { updateHash: false }));
   }
 
   init();
