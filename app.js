@@ -1,22 +1,26 @@
 /* =========================================================
-   DevFlow AI — app.js  (complete, clean version)
-   Pure Vanilla JS. All data is stored in the browser's localStorage.
+   DevFlow AI — app.js  (complete)
+   Pure Vanilla JS. Data lives in the browser's localStorage.
+   AI features call Google's Gemini API directly from the browser
+   with YOUR key (saved in localStorage, never hardcoded).
 
    Sections:
    0.  Config & constants
-   1.  Utilities (+ image resizer)
+   1.  Utilities (+ image resizer, dates)
    2.  Storage layer + sanitizers
    3.  Toast, clipboard, external links
    4.  Theme (dark / light)
    5.  Navigation, mobile drawer, modals
-   6.  Activity feed + Dashboard
-   7.  Social Post Studio (+ optional image)
-   8.  Job & Gmail Tracker
-   9.  Portfolio Showcase (+ optional image)
-   10. Contact / Hire Me modal
-   11. Smart Prompt Generator
-   12. Export / Import JSON backup
-   13. Init
+   6.  Activity feed + Dashboard + Reminder banner
+   7.  Gemini AI client + prompt templates
+   8.  Social Post Studio (image, AI, schedule, queue)
+   9.  Job & Gmail Tracker (+ AI)
+   10. Portfolio Showcase
+   11. Contact / Hire Me modal
+   12. Smart Prompt Generator (+ AI)
+   13. AI & Profile Settings (Gemini key, model, Fiverr URL)
+   14. Export / Import JSON backup
+   15. Init
    ========================================================= */
 (() => {
   'use strict';
@@ -27,17 +31,26 @@
   const CONFIG = {
     // The "Contact / Hire Me" form opens an email to this address. CHANGE IT.
     contactEmail: 'your.email@example.com',
+    portfolioUrl: 'https://ghulam-shabeer-30zxjkf.gamma.site/',
+    defaultFiverrUrl: 'https://www.fiverr.com/your_username', // placeholder until you save yours in Settings
+    ownerName: 'Ghulam Shabeer',
+    ownerHeadline: 'WordPress, WooCommerce & Frontend Developer',
+    defaultModel: 'gemini-2.5-flash',
+    geminiBase: 'https://generativelanguage.googleapis.com/v1beta/models/',
     maxActivity: 15
   };
 
   const KEYS = {
-    theme: 'devflow_theme',        // plain string ("light" | "dark"), also read by the inline script in <head>
+    theme: 'devflow_theme',          // plain string ("light" | "dark"), also read by the inline script in <head>
     posts: 'devflow_posts',
     jobs: 'devflow_jobs',
     projects: 'devflow_projects',
     activity: 'devflow_activity',
-    profile: 'devflow_profile'
+    profile: 'devflow_profile',
+    settings: 'devflow_settings',    // { fiverrUrl, geminiModel, bio }
+    geminiKey: 'devflow_gemini_key'  // plain string. NEVER exported in backups.
   };
+  const BANNER_DISMISS_KEY = 'devflow_banner_dismissed'; // sessionStorage
 
   const TABS = ['dashboard', 'social', 'jobs', 'portfolio'];
   const POST_STATUSES = ['Draft', 'Approved'];
@@ -46,6 +59,8 @@
   const CATEGORY_LABEL = { wordpress: 'WordPress', woocommerce: 'WooCommerce', frontend: 'Frontend' };
   const CATEGORY_EMOJI = { wordpress: '📰', woocommerce: '🛒', frontend: '⚡' };
   const CATEGORY_THUMB = { wordpress: 'b', woocommerce: 'a', frontend: 'c' };
+  const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{2,59}$/;
+  const KEY_RE = /^[A-Za-z0-9_-]{20,}$/;
 
   /* Demo projects shown on first launch. Edit them inside the app with the "Edit" button on each card. */
   const DEFAULT_PROJECTS = [
@@ -90,6 +105,10 @@
     const d = typeof v === 'string' ? new Date(v) : null;
     return d && !isNaN(d) ? d.toISOString() : nowISO();
   };
+  const optionalISO = (v) => {
+    const d = typeof v === 'string' && v ? new Date(v) : null;
+    return d && !isNaN(d) ? d.toISOString() : '';
+  };
 
   const formatDate = (iso) =>
     new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
@@ -104,6 +123,15 @@
     const d = Math.floor(h / 24);
     return d < 7 ? `${d}d ago` : formatDate(iso);
   }
+
+  /* ----- Local-date helpers for the post queue (all values are "YYYY-MM-DD" strings) ----- */
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const dateToStr = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  const todayStr = () => dateToStr(new Date());
+  const addDaysStr = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return dateToStr(d); };
+  const isDateStr = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v)) && !isNaN(new Date(v + 'T00:00:00'));
+  const formatDay = (str) =>
+    new Date(str + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
 
   /** Accepts "example.com" or "https://example.com". Returns a safe http(s) URL or "". */
   function normalizeUrl(raw) {
@@ -149,7 +177,6 @@
   const IMAGE_QUALITY = 0.8;        // JPEG / WebP quality
   const IMAGE_MAX_CHARS = 250000;   // max stored size of one data URL (keeps localStorage safe)
 
-  // WebP where the browser can encode it, otherwise JPEG
   const WEBP_SUPPORTED = (() => {
     try { return document.createElement('canvas').toDataURL('image/webp').startsWith('data:image/webp'); }
     catch (e) { return false; }
@@ -230,8 +257,20 @@
     }
   };
 
+  /* The Gemini key is stored as a plain string under its own key and is never part of backups. */
+  function getGeminiKey() {
+    try { return (localStorage.getItem(KEYS.geminiKey) || '').trim(); } catch (e) { return ''; }
+  }
+  function setGeminiKey(key) {
+    try { localStorage.setItem(KEYS.geminiKey, key); return true; }
+    catch (e) { toast('Could not save the API key. Browser storage may be blocked.', 'error', 4000); return false; }
+  }
+  function removeGeminiKey() {
+    try { localStorage.removeItem(KEYS.geminiKey); } catch (e) { /* ignore */ }
+  }
+
   /* Sanitizers make sure data read from localStorage or an imported file always has the expected shape.
-     Old data without an "image" field is fine: it simply becomes "". */
+     Old data without newer fields is fine: missing fields simply become "". */
 
   /** Accepts only our own compressed data-URL images, and caps their size. */
   function sanitizeImage(v) {
@@ -253,6 +292,8 @@
       image: sanitizeImage(p.image),
       target: oneOf(p.target, ['linkedin', 'facebook'], 'linkedin'),
       status: oneOf(p.status, POST_STATUSES, 'Draft'),
+      scheduledFor: isDateStr(p.scheduledFor) ? p.scheduledFor : '',
+      postedAt: optionalISO(p.postedAt),
       createdAt: validISO(p.createdAt),
       updatedAt: validISO(p.updatedAt)
     };
@@ -272,6 +313,7 @@
       email: isEmail(email) ? email : '',
       status: oneOf(j.status, JOB_STATUSES, 'Draft'),
       subject: clamp(j.subject, 150),
+      source: clamp(j.source, 4000),
       pitch: clamp(j.pitch, 5000),
       createdAt: validISO(j.createdAt),
       updatedAt: validISO(j.updatedAt)
@@ -306,10 +348,23 @@
     return text ? { id: clamp(a.id, 40) || uid(), text, ts: validISO(a.ts) } : null;
   }
 
+  function sanitizeSettings(s) {
+    const src = s && typeof s === 'object' ? s : {};
+    return {
+      fiverrUrl: normalizeUrl(src.fiverrUrl) || CONFIG.defaultFiverrUrl,
+      geminiModel: MODEL_RE.test(String(src.geminiModel || '')) ? String(src.geminiModel) : CONFIG.defaultModel,
+      bio: clamp(src.bio, 600).trim()
+    };
+  }
+
   const sanitizeList = (list, fn) => (Array.isArray(list) ? list.map(fn).filter(Boolean) : []);
 
   /* Central in-memory state (mirrors localStorage) */
-  const state = { posts: [], jobs: [], projects: [], activity: [], profile: { author: '', headline: '' } };
+  const state = {
+    posts: [], jobs: [], projects: [], activity: [],
+    profile: { author: '', headline: '' },
+    settings: sanitizeSettings({})
+  };
 
   function loadState() {
     state.posts = sanitizeList(Store.get(KEYS.posts, []), sanitizePost);
@@ -326,6 +381,15 @@
 
     const prof = Store.get(KEYS.profile, {});
     state.profile = { author: clamp(prof && prof.author, 60), headline: clamp(prof && prof.headline, 100) };
+    state.settings = sanitizeSettings(Store.get(KEYS.settings, {}));
+  }
+
+  const isFiverrConfigured = () => state.settings.fiverrUrl !== CONFIG.defaultFiverrUrl;
+
+  /** Points every Portfolio / Fiverr button at the right URL. */
+  function applyProfileLinks() {
+    $$('.js-portfolio-link').forEach((a) => { a.href = CONFIG.portfolioUrl; });
+    $$('.js-fiverr-link').forEach((a) => { a.href = state.settings.fiverrUrl; });
   }
 
   /* ---------------------------------------------------------
@@ -453,11 +517,13 @@
   }
 
   let lastFocused = null;
+  const modalHooks = {}; // id -> function that runs every time that modal opens
 
   function openModal(id) {
     const modal = document.getElementById(id);
     if (!modal) return;
     lastFocused = document.activeElement;
+    if (typeof modalHooks[id] === 'function') modalHooks[id]();
     modal.hidden = false;
     document.body.classList.add('no-scroll');
     const first = $('input, select, textarea', modal);
@@ -474,7 +540,7 @@
   }
 
   /* ---------------------------------------------------------
-     6. ACTIVITY FEED + DASHBOARD
+     6. ACTIVITY FEED + DASHBOARD + REMINDER BANNER
      --------------------------------------------------------- */
   function logActivity(text) {
     state.activity.unshift({ id: uid(), text: clamp(text, 200), ts: nowISO() });
@@ -499,18 +565,83 @@
     $('#clear-activity-btn').hidden = state.activity.length === 0;
   }
 
+  /** Posts that are scheduled for today or earlier and not yet marked as posted. */
+  function getDuePosts() {
+    const today = todayStr();
+    return state.posts
+      .filter((p) => p.scheduledFor && !p.postedAt && p.scheduledFor <= today)
+      .sort((a, b) => a.scheduledFor.localeCompare(b.scheduledFor));
+  }
+
+  const postLabel = (p) => p.title || clamp(p.content, 60);
+
+  function renderReminder() {
+    const banner = $('#reminder-banner');
+    const navBadge = $('#nav-social-badge');
+    if (!banner || !navBadge) return;
+
+    const today = todayStr();
+    const due = getDuePosts();
+    const waiting = due.filter((p) => p.status === 'Draft');       // waiting for approval
+    const ready = due.filter((p) => p.status === 'Approved');      // approved, ready to publish
+
+    navBadge.textContent = waiting.length;
+    navBadge.hidden = waiting.length === 0;
+
+    const signature = `${today}|${due.map((p) => p.id).join(',')}`;
+    let dismissed = '';
+    try { dismissed = sessionStorage.getItem(BANNER_DISMISS_KEY) || ''; } catch (e) { /* ignore */ }
+
+    if (!due.length || dismissed === signature) {
+      banner.hidden = true;
+      return;
+    }
+    banner.dataset.signature = signature;
+
+    const overdue = waiting.filter((p) => p.scheduledFor < today).length;
+    let title;
+    if (waiting.length) {
+      title = `${plural(waiting.length, 'post')} ${waiting.length === 1 ? 'is' : 'are'} due today and waiting for your approval`;
+      if (overdue) title += ` (${overdue} overdue)`;
+      if (ready.length) title += ` · ${ready.length} approved and ready to publish`;
+    } else {
+      title = `${plural(ready.length, 'approved post')} ${ready.length === 1 ? 'is' : 'are'} ready to publish today`;
+    }
+    $('#reminder-title').textContent = title;
+
+    const shown = due.slice(0, 4);
+    $('#reminder-list').innerHTML =
+      shown
+        .map((p) => {
+          const late = p.scheduledFor < today;
+          return `<li class="reminder-item">
+            <span class="reminder-item__text">
+              <strong>${esc(postLabel(p))}</strong>
+              <span class="badge ${p.status === 'Approved' ? 'badge--approved' : 'badge--draft'}">${esc(p.status)}</span>
+              <span class="badge badge--due">${late ? 'Overdue · ' + esc(formatDay(p.scheduledFor)) : 'Due today'}</span>
+            </span>
+            <button class="btn btn--primary btn--sm" type="button" data-review-post="${esc(p.id)}">Review</button>
+          </li>`;
+        })
+        .join('') +
+      (due.length > shown.length ? `<li class="reminder-item__more">+${due.length - shown.length} more in the queue</li>` : '');
+
+    banner.hidden = false;
+  }
+
   function renderDashboard() {
     const tracked = state.jobs.length;
     const applied = state.jobs.filter((j) => j.status !== 'Draft').length;
     const interviews = state.jobs.filter((j) => j.status === 'Interview').length;
     const drafts = state.posts.filter((p) => p.status === 'Draft').length;
     const approved = state.posts.filter((p) => p.status === 'Approved').length;
+    const dueCount = getDuePosts().length;
     const live = state.projects.filter((p) => p.url).length;
 
     $('#stat-jobs-applied').textContent = applied;
     $('#stat-jobs-hint').textContent = `${tracked} tracked in total`;
     $('#stat-drafts').textContent = drafts;
-    $('#stat-drafts-hint').textContent = `${approved} approved`;
+    $('#stat-drafts-hint').textContent = `${approved} approved${dueCount ? ' · ' + dueCount + ' due' : ''}`;
     $('#stat-projects').textContent = live;
     $('#stat-interviews').textContent = interviews;
 
@@ -522,11 +653,227 @@
     const now = new Date();
     const dateEl = $('#today-date');
     dateEl.textContent = now.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
-    dateEl.setAttribute('datetime', now.toLocaleDateString('en-CA'));
+    dateEl.setAttribute('datetime', todayStr());
+
+    renderReminder();
   }
 
   /* ---------------------------------------------------------
-     7. SOCIAL POST STUDIO
+     7. GEMINI AI CLIENT + PROMPT TEMPLATES
+     --------------------------------------------------------- */
+  const makeError = (code, message) => {
+    const e = new Error(message);
+    e.code = code;
+    return e;
+  };
+
+  async function geminiFetch(url, body) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 45000);
+    try {
+      return await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: ctrl.signal
+      });
+    } catch (err) {
+      if (err && err.name === 'AbortError') throw makeError('TIMEOUT', 'Gemini took too long to respond. Please try again.');
+      throw makeError('NETWORK', 'Network error. Check your internet connection and try again.');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function geminiHttpError(res) {
+    let msg = '';
+    try {
+      const j = await res.json();
+      msg = (j && j.error && j.error.message) || '';
+    } catch (e) { /* body was not JSON */ }
+
+    if (res.status === 400 && /api key not valid|API_KEY_INVALID/i.test(msg)) {
+      return makeError('BAD_KEY', 'Your Gemini API key looks invalid. Check it in AI & Profile Settings.');
+    }
+    if (res.status === 400) return makeError('BAD_REQUEST', `Gemini rejected the request${msg ? ': ' + msg.slice(0, 160) : '.'}`);
+    if (res.status === 401 || res.status === 403) {
+      return makeError('BAD_KEY', 'Gemini denied access. Check your API key, its restrictions and your region.');
+    }
+    if (res.status === 404) return makeError('BAD_MODEL', 'Model not found. Check the model name in AI & Profile Settings.');
+    if (res.status === 429) return makeError('QUOTA', 'Free quota or rate limit reached. Wait a minute and try again.');
+    if (res.status >= 500) return makeError('SERVER', 'Gemini is temporarily unavailable. Please try again shortly.');
+    return makeError('HTTP', `Gemini request failed (${res.status}).`);
+  }
+
+  /**
+   * Sends one prompt to Gemini and resolves with the answer text.
+   * opts: { system, temperature, maxTokens, key, model }  (key/model override the saved ones, used by "Test connection")
+   */
+  async function callGemini(userPrompt, opts = {}) {
+    const key = opts.key || getGeminiKey();
+    if (!key) throw makeError('NO_KEY', 'Add your free Gemini API key in AI & Profile Settings first.');
+    const model = opts.model || state.settings.geminiModel;
+    if (!MODEL_RE.test(model)) throw makeError('BAD_MODEL', 'The Gemini model name is not valid.');
+
+    const url = `${CONFIG.geminiBase}${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+    const canDisableThinking = /2\.5-flash/.test(model); // keeps answers fast and avoids token waste
+
+    const buildBody = (withThinkingOff) => {
+      const body = {
+        contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+        generationConfig: {
+          temperature: typeof opts.temperature === 'number' ? opts.temperature : 0.8,
+          maxOutputTokens: opts.maxTokens || 4096
+        }
+      };
+      if (opts.system) body.systemInstruction = { parts: [{ text: opts.system }] };
+      if (withThinkingOff) body.generationConfig.thinkingConfig = { thinkingBudget: 0 };
+      return body;
+    };
+
+    let res = await geminiFetch(url, buildBody(canDisableThinking));
+    if (!res.ok && res.status === 400 && canDisableThinking) {
+      // Some model versions do not accept thinkingConfig: retry once without it
+      const peek = await res.clone().text();
+      if (/thinking/i.test(peek)) res = await geminiFetch(url, buildBody(false));
+    }
+    if (!res.ok) throw await geminiHttpError(res);
+
+    let data;
+    try { data = await res.json(); } catch (e) { throw makeError('EMPTY', 'Gemini sent an unreadable answer. Try again.'); }
+
+    if (data.promptFeedback && data.promptFeedback.blockReason) {
+      throw makeError('BLOCKED', `Gemini blocked this request (${data.promptFeedback.blockReason}). Rephrase your text and try again.`);
+    }
+    const cand = data.candidates && data.candidates[0];
+    const parts = cand && cand.content && Array.isArray(cand.content.parts) ? cand.content.parts : [];
+    const text = parts.map((p) => (p && p.text) || '').join('').trim();
+    if (!text) {
+      throw makeError('EMPTY', cand && cand.finishReason === 'SAFETY'
+        ? 'Gemini blocked the answer for safety reasons. Rephrase your text and try again.'
+        : 'Gemini returned an empty answer. Please try again.');
+    }
+    return text;
+  }
+
+  /**
+   * Runs an AI request while showing a loading state on the clicked button.
+   * Returns the answer text, or null if it failed (an error toast is shown).
+   */
+  async function runAi(btn, busyLabel, prompt, opts) {
+    if (!getGeminiKey()) {
+      toast('Add your free Gemini API key first.', 'info', 4000);
+      openModal('settings-modal');
+      return null;
+    }
+    const original = btn.textContent;
+    btn.disabled = true;
+    btn.classList.add('is-loading');
+    btn.textContent = busyLabel;
+    try {
+      return await callGemini(prompt, opts);
+    } catch (err) {
+      toast(err.message || 'The AI request failed. Please try again.', 'error', 5500);
+      if (err.code === 'BAD_KEY' || err.code === 'BAD_MODEL') openModal('settings-modal');
+      return null;
+    } finally {
+      btn.disabled = false;
+      btn.classList.remove('is-loading');
+      btn.textContent = original;
+    }
+  }
+
+  /* ----- System prompt + task templates ----- */
+  function aiSystemPrompt() {
+    const name = state.profile.author || CONFIG.ownerName;
+    const headline = state.profile.headline || CONFIG.ownerHeadline;
+    return [
+      `You are a professional writing assistant for ${name}, a ${headline}.`,
+      `Write in the first person, as ${name}.`,
+      'Use only facts given in the request or in the "About me" notes. Never invent employers, clients, numbers, results, links or tools. If a detail is missing, leave it out instead of guessing.',
+      'Output only the requested text: no introduction, no explanation, no markdown formatting (no asterisks, no headings, no code fences).',
+      state.settings.bio ? `About me: ${state.settings.bio}` : ''
+    ].filter(Boolean).join('\n');
+  }
+
+  const AI_TASKS = {
+    linkedin: ({ tone, text }) => [
+      `Write one LinkedIn post. Tone: ${tone}.`,
+      'Rules: a strong first line that works before the "see more" cut-off; short paragraphs; 120-220 words; include one concrete lesson or example from the material; end with a question or a call to action; maximum 2 emojis.',
+      'Put 3-5 relevant hashtags alone on the very last line.',
+      '',
+      'Topic or rough draft:',
+      text
+    ].join('\n'),
+
+    facebook: ({ tone, text }) => [
+      `Write one Facebook post. Tone: ${tone}, conversational and easy to read on mobile.`,
+      'Rules: 60-150 words; a friendly opening line; one clear call to action; maximum 3 emojis.',
+      'Put 2-3 relevant hashtags alone on the very last line.',
+      '',
+      'Topic or rough draft:',
+      text
+    ].join('\n'),
+
+    cover: ({ tone, text }) => [
+      `Write a concise job application email. Tone: ${tone}.`,
+      'Rules: 150-200 words; match my skills to the 3 most important requirements; avoid cliches such as "I am writing to express my interest"; end with a clear next step.',
+      'Format: the first line is "Subject: ..." then a blank line, then the email body, ending with a sign-off that uses my name.',
+      '',
+      'Job description:',
+      text
+    ].join('\n'),
+
+    reply: ({ tone, text }) => [
+      `Write a reply to the email below, which I received from a recruiter, HR contact or client. Tone: ${tone}.`,
+      'Rules: 80-160 words; answer every question that was asked using only facts I gave you; if the email asks for details I have not provided (salary, availability, notice period, links), put a short placeholder in square brackets such as [your availability] so I can fill it in; end with a clear next step.',
+      'Format: the first line is "Subject: Re: ..." then a blank line, then the email body, ending with a sign-off that uses my name.',
+      '',
+      'Email I received:',
+      text
+    ].join('\n'),
+
+    proposal: ({ tone, text }) => [
+      `Write a freelance proposal reply to the client post below. Tone: ${tone}.`,
+      'Rules: 120-180 words; start by showing I understood their problem in one sentence; outline my approach in 3 short steps; ask 2 smart clarifying questions; close with a clear call to action.',
+      'Output only the proposal text, ready to paste into the platform.',
+      '',
+      'Client post:',
+      text
+    ].join('\n')
+  };
+
+  /** Removes code fences and markdown emphasis that models sometimes add. */
+  function cleanAiText(t) {
+    return String(t)
+      .replace(/^```[a-z]*\s*\n?/i, '')
+      .replace(/\n?```\s*$/i, '')
+      .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+      .replace(/__([^_\n]+)__/g, '$1')
+      .trim();
+  }
+
+  /** Splits a final line made only of #hashtags from the post body. */
+  function splitTrailingHashtags(text) {
+    const lines = String(text).split('\n');
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    const last = (lines[lines.length - 1] || '').trim();
+    if (last && last.split(/\s+/).every((w) => /^#[\p{L}\p{N}_]+$/u.test(w))) {
+      lines.pop();
+      return { body: lines.join('\n').trim(), hashtags: last };
+    }
+    return { body: String(text).trim(), hashtags: '' };
+  }
+
+  /** Splits a leading "Subject: ..." line from an email body. */
+  function splitSubject(text) {
+    const m = String(text).match(/^\s*subject\s*:\s*(.+?)\s*(?:\r?\n|$)/i);
+    if (!m) return { subject: '', body: String(text).trim() };
+    return { subject: m[1].trim(), body: String(text).slice(m[0].length).trim() };
+  }
+
+  /* ---------------------------------------------------------
+     8. SOCIAL POST STUDIO
      --------------------------------------------------------- */
   const P = {
     form: $('#post-form'),
@@ -537,23 +884,28 @@
     hashtags: $('#post-hashtags'),
     status: $('#post-status'),
     target: $('#post-copy-target'),
+    schedule: $('#post-schedule'),
     badge: $('#post-status-badge'),
     count: $('#char-count'),
     error: $('#post-error'),
     list: $('#posts-list'),
     empty: $('#posts-empty'),
     filter: $('#post-filter'),
-    // Optional image upload (present only if the HTML upgrade was applied)
     image: $('#post-image'),
     imageBox: $('#post-image-box'),
     imagePreview: $('#post-image-preview'),
-    imageRemove: $('#post-image-remove')
+    imageRemove: $('#post-image-remove'),
+    aiBtn: $('#post-ai-btn'),
+    aiTone: $('#post-ai-tone'),
+    aiUndo: $('#post-ai-undo')
   };
+  const Q = { list: $('#queue-list'), empty: $('#queue-empty'), count: $('#queue-count') };
 
   let editingPostId = null;
   let editorStatus = 'Draft';
   let postImage = '';          // compressed data URL of the attached image ('' = none)
   let postImageBusy = false;   // true while an image is being compressed
+  let postAiSnapshot = null;   // { content, hashtags } before the last AI rewrite (for Undo)
   const PLACEHOLDER_TEXT = 'Your post preview will appear here as you type.';
 
   /** Escapes text and wraps #hashtags in a styled span. */
@@ -567,15 +919,20 @@
     return h ? `${c}\n\n${h}` : c;
   };
 
-  function statusClass(status) {
-    return 'badge--' + String(status).toLowerCase();
-  }
+  const statusClass = (status) => 'badge--' + String(status).toLowerCase();
 
   function setEditorStatus(status) {
     editorStatus = status;
     P.status.value = status;
     P.badge.textContent = status;
     P.badge.className = 'badge ' + statusClass(status);
+  }
+
+  /** Editing an approved post sends it back to Draft until it is approved again. */
+  function revertApprovalIfNeeded(message) {
+    if (editorStatus !== 'Approved') return;
+    setEditorStatus('Draft');
+    toast(message, 'info');
   }
 
   function updatePreview() {
@@ -626,7 +983,7 @@
   }
 
   function bindPostImage() {
-    if (!P.image) return; // HTML upgrade not applied: skip safely
+    if (!P.image) return;
 
     P.image.addEventListener('change', async () => {
       clearError(P.image);
@@ -635,10 +992,7 @@
       postImageBusy = true;
       try {
         setPostImage(await resizeImageFile(file));
-        if (editorStatus === 'Approved') {
-          setEditorStatus('Draft');
-          toast('Image changed. This post is a Draft again until you re-approve it.', 'info');
-        }
+        revertApprovalIfNeeded('Image changed. This post is a Draft again until you re-approve it.');
       } catch (err) {
         setError(P.image, err.message || 'Could not process this image.');
         P.image.value = '';
@@ -650,10 +1004,7 @@
     if (P.imageRemove) {
       P.imageRemove.addEventListener('click', () => {
         setPostImage('');
-        if (editorStatus === 'Approved') {
-          setEditorStatus('Draft');
-          toast('Image removed. This post is a Draft again until you re-approve it.', 'info');
-        }
+        revertApprovalIfNeeded('Image removed. This post is a Draft again until you re-approve it.');
       });
     }
   }
@@ -681,10 +1032,16 @@
     P.content.removeAttribute('aria-invalid');
   }
 
+  function hidePostAiUndo() {
+    postAiSnapshot = null;
+    P.aiUndo.hidden = true;
+  }
+
   function resetEditor() {
     P.form.reset();
     if (P.image) clearError(P.image);
     setPostImage('');
+    hidePostAiUndo();
     P.author.value = state.profile.author;
     P.headline.value = state.profile.headline;
     editingPostId = null;
@@ -707,6 +1064,11 @@
       return null;
     }
 
+    const existing = state.posts.find((p) => p.id === editingPostId);
+    const scheduledFor = isDateStr(P.schedule.value) ? P.schedule.value : '';
+    // A post that was already published keeps its "posted" mark unless it is re-scheduled for another day
+    const keepPosted = existing && existing.postedAt && (!scheduledFor || scheduledFor === existing.scheduledFor);
+
     const now = nowISO();
     const data = {
       title: clamp(P.title.value.trim(), 80),
@@ -716,11 +1078,12 @@
       hashtags: clamp(P.hashtags.value.trim(), 200),
       image: postImage,
       target: oneOf(P.target.value, ['linkedin', 'facebook'], 'linkedin'),
-      status
+      status,
+      scheduledFor,
+      postedAt: keepPosted ? existing.postedAt : ''
     };
     const label = data.title || clamp(data.content, 40);
 
-    const existing = state.posts.find((p) => p.id === editingPostId);
     let post;
     let rollback;
     if (existing) {
@@ -747,9 +1110,15 @@
       logActivity(`${status === 'Approved' ? 'Approved' : 'Saved draft'}: ${label}`);
     }
     setEditorStatus(status);
-    renderPosts();
-    renderDashboard();
+    refreshPostViews();
     return post;
+  }
+
+  /** Re-draws everything that depends on the saved posts. */
+  function refreshPostViews() {
+    renderPosts();
+    renderQueue();
+    renderDashboard();
   }
 
   function renderPosts() {
@@ -759,10 +1128,13 @@
     P.list.innerHTML = posts
       .map((p) => {
         const title = p.title || clamp(p.content, 50);
+        const when = p.postedAt
+          ? ` · Posted ${esc(formatDate(p.postedAt))}`
+          : p.scheduledFor ? ` · Scheduled ${esc(formatDay(p.scheduledFor))}` : '';
         return `<li class="item" data-id="${esc(p.id)}">
           <div class="item__main">
             <div class="item__title">${esc(title)} <span class="badge ${statusClass(p.status)}">${esc(p.status)}</span></div>
-            <div class="item__meta">${p.target === 'facebook' ? 'Facebook' : 'LinkedIn'}${p.image ? ' · with image' : ''} · Updated ${esc(formatDate(p.updatedAt))}</div>
+            <div class="item__meta">${p.target === 'facebook' ? 'Facebook' : 'LinkedIn'}${p.image ? ' · with image' : ''}${when} · Updated ${esc(formatDate(p.updatedAt))}</div>
             <p class="item__excerpt">${esc(p.content)}</p>
           </div>
           <div class="item__actions">
@@ -780,7 +1152,53 @@
       : 'No saved posts yet. Write one above and press “Save Draft”.';
   }
 
-  function editPost(id) {
+  /* ----- Daily Post Queue ----- */
+  function getQueue() {
+    return state.posts
+      .filter((p) => p.scheduledFor && !p.postedAt)
+      .sort((a, b) => a.scheduledFor.localeCompare(b.scheduledFor) || b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  function renderQueue() {
+    if (!Q.list) return;
+    const today = todayStr();
+    const queue = getQueue();
+
+    Q.list.innerHTML = queue
+      .map((p) => {
+        const due = p.scheduledFor <= today;
+        const late = p.scheduledFor < today;
+        const dateBadge = late
+          ? `<span class="badge badge--due">Overdue · ${esc(formatDay(p.scheduledFor))}</span>`
+          : due
+            ? '<span class="badge badge--due">Due today</span>'
+            : `<span class="badge badge--upcoming">${esc(formatDay(p.scheduledFor))}</span>`;
+        const primary = p.status === 'Draft'
+          ? `<button class="btn btn--primary btn--sm" type="button" data-action="queue-approve" data-id="${esc(p.id)}">Approve &amp; Copy</button>`
+          : `<button class="btn btn--secondary btn--sm" type="button" data-action="copy-post" data-id="${esc(p.id)}">Copy</button>`;
+
+        return `<li class="item${due ? ' item--due' : ''}" data-id="${esc(p.id)}">
+          <div class="item__main">
+            <div class="item__title">${esc(postLabel(p))} ${dateBadge} <span class="badge ${statusClass(p.status)}">${esc(p.status)}</span></div>
+            <div class="item__meta">${p.target === 'facebook' ? 'Facebook' : 'LinkedIn'}${p.image ? ' · with image' : ''}</div>
+            <p class="item__excerpt">${esc(p.content)}</p>
+          </div>
+          <div class="item__actions">
+            ${primary}
+            <button class="btn btn--secondary btn--sm" type="button" data-action="edit-post" data-id="${esc(p.id)}">Review</button>
+            <button class="btn btn--secondary btn--sm" type="button" data-action="queue-posted" data-id="${esc(p.id)}">Mark Posted</button>
+            <button class="btn btn--ghost btn--sm" type="button" data-action="queue-unschedule" data-id="${esc(p.id)}">Remove</button>
+          </div>
+        </li>`;
+      })
+      .join('');
+
+    Q.count.textContent = queue.length;
+    Q.empty.hidden = queue.length > 0;
+  }
+
+  /** Loads a saved post into the editor. {silent:true} skips scrolling, focus and the toast. */
+  function editPost(id, { silent = false } = {}) {
     const post = state.posts.find((p) => p.id === id);
     if (!post) return;
     editingPostId = post.id;
@@ -789,60 +1207,186 @@
     P.headline.value = post.headline || state.profile.headline;
     P.content.value = post.content;
     P.hashtags.value = post.hashtags;
+    P.schedule.value = post.scheduledFor;
     if (P.image) { P.image.value = ''; clearError(P.image); }
     setPostImage(post.image || '');
+    hidePostAiUndo();
     clearPostError();
     setEditorStatus(post.status);
     setPreview(post.target);
     updatePreview();
-    P.form.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    P.content.focus();
-    toast('Post loaded into the editor', 'info');
+    if (!silent) {
+      P.form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      P.content.focus();
+      toast('Post loaded into the editor', 'info');
+    }
+  }
+
+  async function approveFromEditor() {
+    const post = savePost('Approved');
+    if (!post) return;
+    const ok = await copyText(buildPostText(post.content, post.hashtags));
+    const platform = P.target.value === 'facebook' ? 'Facebook' : 'LinkedIn';
+    if (ok) toast(`Approved and copied for ${platform}. Paste it into your post.`);
+    else toast('Approved, but copying failed. Select the text in the editor and copy it manually.', 'error', 4500);
+  }
+
+  /** Approves a saved post straight from the queue and copies it. */
+  async function approveStoredPost(id) {
+    if (id === editingPostId) { await approveFromEditor(); return; } // keep the editor and storage in sync
+    const post = state.posts.find((p) => p.id === id);
+    if (!post) return;
+    const before = { status: post.status, updatedAt: post.updatedAt };
+    post.status = 'Approved';
+    post.updatedAt = nowISO();
+    if (!Store.set(KEYS.posts, state.posts)) { Object.assign(post, before); return; }
+    logActivity(`Approved post: ${postLabel(post)}`);
+    refreshPostViews();
+    const ok = await copyText(buildPostText(post.content, post.hashtags));
+    toast(ok ? `Approved and copied for ${post.target === 'facebook' ? 'Facebook' : 'LinkedIn'}.` : 'Approved, but copying failed. Open the post and copy it manually.', ok ? 'success' : 'error', 4000);
+  }
+
+  /** Shared click handler for the Saved Posts list and the Post Queue list. */
+  async function handlePostAction(btn) {
+    const post = state.posts.find((p) => p.id === btn.dataset.id);
+    if (!post) return;
+
+    switch (btn.dataset.action) {
+      case 'edit-post':
+        editPost(post.id);
+        break;
+
+      case 'copy-post': {
+        const ok = await copyText(buildPostText(post.content, post.hashtags));
+        toast(ok ? 'Post copied to clipboard' : 'Copy failed. Please copy it manually.', ok ? 'success' : 'error');
+        break;
+      }
+
+      case 'queue-approve':
+        await approveStoredPost(post.id);
+        break;
+
+      case 'queue-posted': {
+        const before = { status: post.status, postedAt: post.postedAt, updatedAt: post.updatedAt };
+        post.status = 'Approved';
+        post.postedAt = nowISO();
+        post.updatedAt = post.postedAt;
+        if (!Store.set(KEYS.posts, state.posts)) { Object.assign(post, before); break; }
+        logActivity(`Marked as posted: ${postLabel(post)}`);
+        refreshPostViews();
+        if (editingPostId === post.id) editPost(post.id, { silent: true });
+        toast('Marked as posted. It left the queue.');
+        break;
+      }
+
+      case 'queue-unschedule': {
+        const before = { scheduledFor: post.scheduledFor, postedAt: post.postedAt, updatedAt: post.updatedAt };
+        post.scheduledFor = '';
+        post.postedAt = '';
+        post.updatedAt = nowISO();
+        if (!Store.set(KEYS.posts, state.posts)) { Object.assign(post, before); break; }
+        logActivity(`Removed from queue: ${postLabel(post)}`);
+        refreshPostViews();
+        if (editingPostId === post.id) P.schedule.value = '';
+        toast('Removed from the queue', 'info');
+        break;
+      }
+
+      case 'delete-post':
+        if (!confirm('Delete this post? This cannot be undone.')) break;
+        state.posts = state.posts.filter((p) => p.id !== post.id);
+        Store.set(KEYS.posts, state.posts);
+        if (editingPostId === post.id) resetEditor();
+        logActivity(`Deleted post: ${postLabel(post)}`);
+        refreshPostViews();
+        toast('Post deleted', 'info');
+        break;
+
+      default:
+        break;
+    }
+  }
+
+  /** "Generate with Real AI" for the post editor. */
+  function bindPostAi() {
+    P.aiBtn.addEventListener('click', async () => {
+      const text = P.content.value.trim();
+      if (!text) {
+        showPostError('Type a topic or rough draft first, then use the AI helper.');
+        P.content.focus();
+        return;
+      }
+      const platform = P.target.value === 'facebook' ? 'facebook' : 'linkedin';
+      const tone = P.aiTone.value.toLowerCase();
+
+      const result = await runAi(P.aiBtn, 'Writing with AI…', AI_TASKS[platform]({ tone, text }), { system: aiSystemPrompt() });
+      if (!result) return;
+
+      const { body, hashtags } = splitTrailingHashtags(cleanAiText(result));
+      postAiSnapshot = { content: P.content.value, hashtags: P.hashtags.value };
+      P.content.value = clamp(body, 3000);
+      if (hashtags) P.hashtags.value = clamp(hashtags, 200);
+      clearPostError();
+      revertApprovalIfNeeded('AI changed the text. This post is a Draft again until you re-approve it.');
+      updatePreview();
+      P.aiUndo.hidden = false;
+      toast(`Written for ${platform === 'facebook' ? 'Facebook' : 'LinkedIn'}. Review it, then approve.`);
+    });
+
+    P.aiUndo.addEventListener('click', () => {
+      if (!postAiSnapshot) return;
+      P.content.value = postAiSnapshot.content;
+      P.hashtags.value = postAiSnapshot.hashtags;
+      hidePostAiUndo();
+      updatePreview();
+      toast('Your previous text is back', 'info');
+    });
   }
 
   function bindSocial() {
     clearErrorOnInput(P.form);
 
-    // The status can only become "Approved" through the Approve & Copy button.
+    // The status can only become "Approved" through the Approve buttons.
     P.status.disabled = true;
     P.status.title = 'Status changes to Approved when you click “Approve & Copy Post”';
 
     P.form.addEventListener('input', (e) => {
-      if (e.target === P.target) {
-        setPreview(P.target.value);
-        return;
-      }
-      if (e.target === P.status || e.target === P.image) return; // image has its own handler
+      const t = e.target;
+      if (t === P.target) { setPreview(P.target.value); return; }
+      // These fields never change the approval or the preview text
+      if (t === P.status || t === P.image || t === P.schedule || t === P.aiTone) return;
 
-      if (e.target === P.content) clearPostError();
-
-      // Editing an approved post sends it back to Draft until it is approved again.
-      if (editorStatus === 'Approved') {
-        setEditorStatus('Draft');
-        toast('Post edited. It is a Draft again until you re-approve it.', 'info');
+      if (t === P.content) clearPostError();
+      if (t === P.content || t === P.hashtags) {
+        P.aiUndo.hidden = true; // a manual edit makes the old snapshot misleading
+        postAiSnapshot = null;
       }
 
-      if (e.target === P.author || e.target === P.headline) {
+      revertApprovalIfNeeded('Post edited. It is a Draft again until you re-approve it.');
+
+      if (t === P.author || t === P.headline) {
         state.profile = { author: clamp(P.author.value.trim(), 60), headline: clamp(P.headline.value.trim(), 100) };
         Store.set(KEYS.profile, state.profile);
       }
       updatePreview();
     });
 
+    // Quick schedule buttons: Today / Tomorrow
+    P.form.addEventListener('click', (e) => {
+      const quick = e.target.closest('[data-quick-date]');
+      if (quick) P.schedule.value = addDaysStr(Number(quick.dataset.quickDate) || 0);
+    });
+
     P.form.addEventListener('submit', (e) => {
       e.preventDefault();
       const saved = savePost(editorStatus);
-      if (saved) toast(saved.status === 'Approved' ? 'Post saved' : 'Draft saved');
+      if (saved) {
+        const queued = saved.scheduledFor && !saved.postedAt ? ` and queued for ${formatDay(saved.scheduledFor)}` : '';
+        toast(saved.status === 'Approved' ? `Post saved${queued}` : `Draft saved${queued}`);
+      }
     });
 
-    $('#approve-copy-btn').addEventListener('click', async () => {
-      const post = savePost('Approved');
-      if (!post) return;
-      const ok = await copyText(buildPostText(post.content, post.hashtags));
-      const platform = P.target.value === 'facebook' ? 'Facebook' : 'LinkedIn';
-      if (ok) toast(`Approved and copied for ${platform}. Paste it into your post.`);
-      else toast('Approved, but copying failed. Select the text in the editor and copy it manually.', 'error', 4500);
-    });
+    $('#approve-copy-btn').addEventListener('click', approveFromEditor);
 
     $('#clear-post-btn').addEventListener('click', () => {
       resetEditor();
@@ -852,32 +1396,16 @@
     $$('[data-preview]').forEach((chip) => chip.addEventListener('click', () => setPreview(chip.dataset.preview)));
     P.filter.addEventListener('change', renderPosts);
 
-    P.list.addEventListener('click', async (e) => {
+    const onListClick = (e) => {
       const btn = e.target.closest('[data-action]');
-      if (!btn) return;
-      const post = state.posts.find((p) => p.id === btn.dataset.id);
-      if (!post) return;
-
-      if (btn.dataset.action === 'edit-post') {
-        editPost(post.id);
-      } else if (btn.dataset.action === 'copy-post') {
-        const ok = await copyText(buildPostText(post.content, post.hashtags));
-        toast(ok ? 'Post copied to clipboard' : 'Copy failed. Please copy it manually.', ok ? 'success' : 'error');
-      } else if (btn.dataset.action === 'delete-post') {
-        if (!confirm('Delete this post? This cannot be undone.')) return;
-        state.posts = state.posts.filter((p) => p.id !== post.id);
-        Store.set(KEYS.posts, state.posts);
-        if (editingPostId === post.id) resetEditor();
-        logActivity(`Deleted post: ${post.title || clamp(post.content, 40)}`);
-        renderPosts();
-        renderDashboard();
-        toast('Post deleted', 'info');
-      }
-    });
+      if (btn) handlePostAction(btn);
+    };
+    P.list.addEventListener('click', onListClick);
+    Q.list.addEventListener('click', onListClick);
   }
 
   /* ---------------------------------------------------------
-     8. JOB & GMAIL TRACKER
+     9. JOB & GMAIL TRACKER
      --------------------------------------------------------- */
   const J = {
     form: $('#job-form'),
@@ -888,10 +1416,14 @@
     status: $('#job-status'),
     link: $('#job-link'),
     email: $('#job-email'),
+    source: $('#job-source'),
     subject: $('#job-subject'),
     pitch: $('#job-pitch'),
     pitchCount: $('#pitch-count'),
     saveBtn: $('#save-job-btn'),
+    aiPitchBtn: $('#job-ai-pitch-btn'),
+    aiReplyBtn: $('#job-ai-reply-btn'),
+    aiUndo: $('#job-ai-undo'),
     list: $('#jobs-list'),
     empty: $('#jobs-empty'),
     count: $('#jobs-count'),
@@ -900,15 +1432,22 @@
   };
 
   let editingJobId = null;
+  let jobAiSnapshot = null; // { pitch, subject } before the last AI rewrite (for Undo)
 
   function updateJobBadge() {
     J.badge.textContent = J.status.value;
     J.badge.className = 'badge ' + statusClass(J.status.value);
   }
 
+  function hideJobAiUndo() {
+    jobAiSnapshot = null;
+    J.aiUndo.hidden = true;
+  }
+
   function resetJobForm() {
     J.form.reset();
     clearAllErrors(J.form);
+    hideJobAiUndo();
     editingJobId = null;
     J.formTitle.textContent = 'Add Job Application';
     J.saveBtn.textContent = 'Save Job';
@@ -951,6 +1490,7 @@
       email: emailRaw,
       status: oneOf(J.status.value, JOB_STATUSES, 'Draft'),
       subject: clamp(J.subject.value.trim(), 150),
+      source: clamp(J.source.value.trim(), 4000),
       pitch: clamp(J.pitch.value.trim(), 5000)
     };
   }
@@ -1027,12 +1567,14 @@
     const job = state.jobs.find((j) => j.id === id);
     if (!job) return;
     clearAllErrors(J.form);
+    hideJobAiUndo();
     editingJobId = job.id;
     J.company.value = job.company;
     J.role.value = job.role;
     J.status.value = job.status;
     J.link.value = job.link;
     J.email.value = job.email;
+    J.source.value = job.source;
     J.subject.value = job.subject;
     J.pitch.value = job.pitch;
     J.pitchCount.textContent = job.pitch.length;
@@ -1044,11 +1586,61 @@
     toast('Job loaded into the form', 'info');
   }
 
+  /** Text sent to the AI: company and role context plus the pasted job post / HR email. */
+  function jobAiInput() {
+    const lines = [];
+    const company = J.company.value.trim();
+    const role = J.role.value.trim();
+    if (company) lines.push(`Company: ${company}`);
+    if (role) lines.push(`Role: ${role}`);
+    return (lines.length ? lines.join('\n') + '\n\n' : '') + J.source.value.trim();
+  }
+
+  /** "Generate with Real AI" buttons of the Job Tracker (cover letter + HR reply). */
+  function bindJobAi() {
+    const run = async (btn, kind, busyLabel) => {
+      clearError(J.source);
+      if (!J.source.value.trim()) {
+        setError(J.source, kind === 'reply' ? 'Paste the HR email you received first.' : 'Paste the job description first.');
+        J.source.focus();
+        return;
+      }
+      const tone = 'professional and friendly';
+      const result = await runAi(btn, busyLabel, AI_TASKS[kind]({ tone, text: jobAiInput() }), { system: aiSystemPrompt() });
+      if (!result) return;
+
+      const { subject, body } = splitSubject(cleanAiText(result));
+      jobAiSnapshot = { pitch: J.pitch.value, subject: J.subject.value };
+      J.pitch.value = clamp(body, 5000);
+      J.pitchCount.textContent = J.pitch.value.length;
+      if (subject && (kind === 'reply' || !J.subject.value.trim())) J.subject.value = clamp(subject, 150);
+      J.aiUndo.hidden = false;
+      J.pitch.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      toast(kind === 'reply' ? 'Reply written. Review it, then open Gmail.' : 'Cover letter written. Review it, then open Gmail.');
+    };
+
+    J.aiPitchBtn.addEventListener('click', () => run(J.aiPitchBtn, 'cover', 'Writing with AI…'));
+    J.aiReplyBtn.addEventListener('click', () => run(J.aiReplyBtn, 'reply', 'Writing reply…'));
+
+    J.aiUndo.addEventListener('click', () => {
+      if (!jobAiSnapshot) return;
+      J.pitch.value = jobAiSnapshot.pitch;
+      J.subject.value = jobAiSnapshot.subject;
+      J.pitchCount.textContent = J.pitch.value.length;
+      hideJobAiUndo();
+      toast('Your previous text is back', 'info');
+    });
+  }
+
   function bindJobs() {
     clearErrorOnInput(J.form);
 
     J.form.addEventListener('input', (e) => {
-      if (e.target === J.pitch) J.pitchCount.textContent = J.pitch.value.length;
+      if (e.target === J.pitch) {
+        J.pitchCount.textContent = J.pitch.value.length;
+        J.aiUndo.hidden = true;
+        jobAiSnapshot = null;
+      }
       if (e.target === J.status) updateJobBadge();
     });
 
@@ -1162,7 +1754,7 @@
   }
 
   /* ---------------------------------------------------------
-     9. PORTFOLIO SHOWCASE
+     10. PORTFOLIO SHOWCASE
      --------------------------------------------------------- */
   const grid = $('#portfolio-grid');
   let projectFilter = 'all';
@@ -1407,21 +1999,7 @@
   function bindPortfolio() {
     buildProjectModal();
 
-    // Add an "Add Project" button next to the existing "Contact / Hire Me" button.
-    const intro = $('.portfolio-intro');
-    const hireBtn = $('[data-open-modal="hire-modal"]', intro);
-    const actions = document.createElement('div');
-    actions.className = 'btn-row';
-    actions.style.margin = '0';
-    const addBtn = document.createElement('button');
-    addBtn.type = 'button';
-    addBtn.className = 'btn btn--secondary';
-    addBtn.id = 'add-project-btn';
-    addBtn.textContent = '+ Add Project';
-    addBtn.addEventListener('click', () => openProjectModal(null));
-    actions.appendChild(addBtn);
-    if (hireBtn) actions.appendChild(hireBtn);
-    intro.appendChild(actions);
+    $('#add-project-btn').addEventListener('click', () => openProjectModal(null));
 
     // Category filter chips
     $$('[data-project-filter]').forEach((chip) => {
@@ -1454,7 +2032,7 @@
   }
 
   /* ---------------------------------------------------------
-     10. CONTACT / HIRE ME MODAL
+     11. CONTACT / HIRE ME MODAL
      --------------------------------------------------------- */
   function bindContact() {
     const form = $('#contact-form');
@@ -1488,18 +2066,21 @@
   }
 
   /* ---------------------------------------------------------
-     11. SMART PROMPT GENERATOR
+     12. SMART PROMPT GENERATOR (+ real AI)
      --------------------------------------------------------- */
   function bindPromptGenerator() {
     const form = $('#prompt-form');
-    if (!form) return; // modal HTML not added: skip safely
+    if (!form) return;
     const typeEl = $('#prompt-type');
     const toneEl = $('#prompt-tone');
     const inputEl = $('#prompt-input');
     const outputEl = $('#prompt-output');
+    const aiBtn = $('#prompt-ai-btn');
+    const aiResult = $('#prompt-ai-result');
+    const aiOutput = $('#prompt-ai-output');
     clearErrorOnInput(form);
 
-    /* Each template returns an array of lines that is joined into the final prompt. */
+    /* Prompt templates for pasting into Claude. Each returns an array of lines. */
     const TYPES = {
       linkedin: {
         label: 'Topic or idea',
@@ -1561,7 +2142,7 @@
           '',
           'REQUIREMENTS',
           `- Tone: ${tone}`,
-          '- 150-200 words, no clichés such as "I am writing to express my interest"',
+          '- 150-200 words, no cliches such as "I am writing to express my interest"',
           '- Match my skills to the 3 most important requirements in the job description',
           '- Use only facts I give you. Do not invent experience, numbers or tools',
           '- If you need details about my experience, ask me up to 3 short questions first',
@@ -1603,19 +2184,25 @@
       inputEl.placeholder = t.hint;
     }
 
-    /** Builds the prompt, shows it in the output box and returns it ('' if the input is empty). */
-    function generate() {
+    /** Validates the input box. Returns the trimmed text or '' (and shows an error). */
+    function requireInput() {
       clearError(inputEl);
       const text = inputEl.value.trim();
       if (!text) {
         setError(inputEl, 'Please enter a topic or paste a job description first.');
         inputEl.focus();
-        return '';
       }
-      const name = state.profile.author || 'me';
-      const about = state.profile.headline ? `${name} (${state.profile.headline})` : name;
+      return text;
+    }
+
+    /** Builds the Claude prompt, shows it in the output box and returns it ('' if the input is empty). */
+    function generate() {
+      const text = requireInput();
+      if (!text) return '';
+      const name = state.profile.author || CONFIG.ownerName;
+      const headline = state.profile.headline || CONFIG.ownerHeadline;
       const prompt = TYPES[typeEl.value]
-        .build({ about, tone: toneEl.value.toLowerCase(), text })
+        .build({ about: `${name} (${headline})`, tone: toneEl.value.toLowerCase(), text })
         .join('\n');
       outputEl.value = prompt;
       return prompt;
@@ -1656,35 +2243,191 @@
       logActivity('Generated a Claude prompt');
     });
 
+    /* ----- Real AI: write the final text with Gemini ----- */
+    aiBtn.addEventListener('click', async () => {
+      const text = requireInput();
+      if (!text) return;
+      const kind = typeEl.value; // linkedin | facebook | cover | proposal
+      const result = await runAi(aiBtn, 'Writing with AI…', AI_TASKS[kind]({ tone: toneEl.value.toLowerCase(), text }), { system: aiSystemPrompt() });
+      if (!result) return;
+      aiOutput.value = cleanAiText(result);
+      aiResult.hidden = false;
+      aiOutput.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      toast('AI result ready. Review it below.');
+    });
+
+    $('#prompt-ai-copy-btn').addEventListener('click', async () => {
+      const text = aiOutput.value.trim();
+      if (!text) return;
+      const ok = await copyText(text);
+      toast(ok ? 'Result copied to clipboard' : 'Copy failed. Select the text and copy it manually.', ok ? 'success' : 'error');
+    });
+
+    // Sends the AI result into the Social Post box or the Gmail pitch box
+    $('#prompt-ai-use-btn').addEventListener('click', () => {
+      const text = aiOutput.value.trim();
+      if (!text) return;
+      const kind = typeEl.value;
+      closeModal($('#prompt-modal'));
+
+      if (kind === 'linkedin' || kind === 'facebook') {
+        const { body, hashtags } = splitTrailingHashtags(text);
+        showTab('social', { focus: '#post-content' });
+        P.content.value = clamp(body, 3000);
+        if (hashtags) P.hashtags.value = clamp(hashtags, 200);
+        setPreview(kind);
+        clearPostError();
+        hidePostAiUndo();
+        revertApprovalIfNeeded('Text replaced. This post is a Draft again until you re-approve it.');
+        updatePreview();
+        toast(`Added to the ${kind === 'facebook' ? 'Facebook' : 'LinkedIn'} post box.`);
+      } else {
+        const { subject, body } = splitSubject(text);
+        showTab('jobs', { focus: '#job-pitch' });
+        J.pitch.value = clamp(body, 5000);
+        J.pitchCount.textContent = J.pitch.value.length;
+        if (subject) J.subject.value = clamp(subject, 150);
+        hideJobAiUndo();
+        toast('Added to the Gmail pitch box.');
+      }
+    });
+
     applyType();
   }
 
   /* ---------------------------------------------------------
-     12. EXPORT / IMPORT JSON BACKUP
+     13. AI & PROFILE SETTINGS (Gemini key, model, Fiverr URL, About me)
+     --------------------------------------------------------- */
+  function bindSettings() {
+    const form = $('#settings-form');
+    if (!form) return;
+    const S = {
+      key: $('#set-gemini-key'),
+      toggle: $('#set-key-toggle'),
+      status: $('#set-key-status'),
+      model: $('#set-model'),
+      fiverr: $('#set-fiverr'),
+      bio: $('#set-bio'),
+      test: $('#set-test-btn'),
+      remove: $('#set-key-remove')
+    };
+    clearErrorOnInput(form);
+
+    /** Fills the form from saved settings every time the modal opens. */
+    function fill() {
+      clearAllErrors(form);
+      const saved = getGeminiKey();
+      S.key.value = '';
+      S.key.type = 'password';
+      S.toggle.textContent = 'Show';
+      S.key.placeholder = saved ? 'Key saved. Paste a new key to replace it.' : 'Paste your Gemini API key (AIza…)';
+      S.status.textContent = saved
+        ? `✓ A key is saved in this browser (ends with …${saved.slice(-4)}).`
+        : 'No key saved yet. The AI buttons need one.';
+      S.remove.hidden = !saved;
+      S.model.value = state.settings.geminiModel;
+      S.fiverr.value = isFiverrConfigured() ? state.settings.fiverrUrl : '';
+      S.bio.value = state.settings.bio;
+    }
+    modalHooks['settings-modal'] = fill;
+
+    S.toggle.addEventListener('click', () => {
+      const show = S.key.type === 'password';
+      S.key.type = show ? 'text' : 'password';
+      S.toggle.textContent = show ? 'Hide' : 'Show';
+    });
+
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      clearAllErrors(form);
+      let firstInvalid = null;
+      const fail = (input, msg) => { setError(input, msg); firstInvalid = firstInvalid || input; };
+
+      const typedKey = S.key.value.trim();
+      const model = S.model.value.trim() || CONFIG.defaultModel;
+      const fiverrRaw = S.fiverr.value.trim();
+
+      if (typedKey && !KEY_RE.test(typedKey)) fail(S.key, 'That does not look like a valid API key. Copy it again from Google AI Studio.');
+      if (!MODEL_RE.test(model)) fail(S.model, 'Use a model name such as gemini-2.5-flash.');
+      let fiverrUrl = CONFIG.defaultFiverrUrl;
+      if (fiverrRaw) {
+        fiverrUrl = normalizeUrl(fiverrRaw);
+        if (!fiverrUrl) fail(S.fiverr, 'Enter a valid link, e.g. https://www.fiverr.com/yourname');
+      }
+      if (firstInvalid) { firstInvalid.focus(); return; }
+
+      if (typedKey && !setGeminiKey(typedKey)) return;
+
+      state.settings = { fiverrUrl, geminiModel: model, bio: clamp(S.bio.value.trim(), 600) };
+      if (!Store.set(KEYS.settings, state.settings)) return;
+
+      applyProfileLinks();
+      toast(typedKey ? 'Settings saved. Your Gemini key is stored in this browser.' : 'Settings saved');
+      closeModal($('#settings-modal'));
+    });
+
+    S.test.addEventListener('click', async () => {
+      clearError(S.key);
+      clearError(S.model);
+      const key = S.key.value.trim() || getGeminiKey();
+      const model = S.model.value.trim() || CONFIG.defaultModel;
+
+      if (!key) { setError(S.key, 'Paste your API key first.'); S.key.focus(); return; }
+      if (!KEY_RE.test(key)) { setError(S.key, 'That does not look like a valid API key.'); S.key.focus(); return; }
+      if (!MODEL_RE.test(model)) { setError(S.model, 'Use a model name such as gemini-2.5-flash.'); S.model.focus(); return; }
+
+      const original = S.test.textContent;
+      S.test.disabled = true;
+      S.test.classList.add('is-loading');
+      S.test.textContent = 'Testing…';
+      try {
+        await callGemini('Reply with the single word: OK', { key, model, maxTokens: 64, temperature: 0 });
+        toast('Gemini connected ✓ Your key works. Press “Save Settings” to keep it.', 'success', 4500);
+      } catch (err) {
+        toast(err.message || 'The connection test failed.', 'error', 5500);
+      } finally {
+        S.test.disabled = false;
+        S.test.classList.remove('is-loading');
+        S.test.textContent = original;
+      }
+    });
+
+    S.remove.addEventListener('click', () => {
+      if (!confirm('Remove the saved Gemini API key from this browser?')) return;
+      removeGeminiKey();
+      fill();
+      toast('API key removed', 'info');
+    });
+  }
+
+  /* ---------------------------------------------------------
+     14. EXPORT / IMPORT JSON BACKUP
+     (The Gemini API key is NOT included in backups.)
      --------------------------------------------------------- */
   function exportData() {
     const payload = {
       app: 'DevFlow AI',
-      version: 1,
+      version: 2,
       exportedAt: nowISO(),
       data: {
         posts: state.posts,
         jobs: state.jobs,
         projects: state.projects,
         activity: state.activity,
-        profile: state.profile
+        profile: state.profile,
+        settings: state.settings
       }
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `devflow-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `devflow-backup-${todayStr()}.json`;
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1500);
-    toast('Backup downloaded');
+    toast('Backup downloaded (your API key is not included)');
   }
 
   async function importData(file) {
@@ -1712,15 +2455,18 @@
     if (d.profile && typeof d.profile === 'object') {
       state.profile = { author: clamp(d.profile.author, 60), headline: clamp(d.profile.headline, 100) };
     }
+    if (d.settings && typeof d.settings === 'object') state.settings = sanitizeSettings(d.settings);
 
     Store.set(KEYS.posts, state.posts);
     Store.set(KEYS.jobs, state.jobs);
     Store.set(KEYS.projects, state.projects);
     Store.set(KEYS.activity, state.activity);
     Store.set(KEYS.profile, state.profile);
+    Store.set(KEYS.settings, state.settings);
 
     resetEditor();
     resetJobForm();
+    applyProfileLinks();
     renderAll();
     logActivity('Imported a backup file');
     toast('Backup imported successfully');
@@ -1737,18 +2483,19 @@
   }
 
   /* ---------------------------------------------------------
-     13. INIT
+     15. INIT
      --------------------------------------------------------- */
   function renderAll() {
     renderActivity();
-    renderDashboard();
+    renderDashboard();   // also draws the reminder banner
     renderPosts();
+    renderQueue();
     renderJobs();
     renderProjects();
   }
 
   function bindGlobal() {
-    // Sidebar tabs, quick actions, modal open/close (event delegation)
+    // Sidebar tabs, quick actions, modals, Fiverr link guard, banner "Review" buttons (event delegation)
     document.addEventListener('click', (e) => {
       const nav = e.target.closest('.nav-item[data-tab]');
       if (nav) return showTab(nav.dataset.tab);
@@ -1761,6 +2508,22 @@
 
       const close = e.target.closest('[data-close-modal]');
       if (close) return closeModal(close.closest('.modal'));
+
+      // Fiverr button: until you save your own URL, open Settings instead of a placeholder link
+      const fiverr = e.target.closest('.js-fiverr-link');
+      if (fiverr && !isFiverrConfigured()) {
+        e.preventDefault();
+        toast('Add your Fiverr profile URL first.', 'info', 4000);
+        openModal('settings-modal');
+        setTimeout(() => { const f = $('#set-fiverr'); if (f) f.focus(); }, 80);
+        return;
+      }
+
+      const review = e.target.closest('[data-review-post]');
+      if (review) {
+        showTab('social');
+        editPost(review.dataset.reviewPost);
+      }
     });
 
     $('#theme-toggle').addEventListener('click', toggleTheme);
@@ -1768,10 +2531,24 @@
     $('#sidebar-close').addEventListener('click', closeDrawer);
     overlay.addEventListener('click', closeDrawer);
 
+    // Reminder banner buttons
+    $('#reminder-open').addEventListener('click', () => {
+      showTab('social');
+      setTimeout(() => {
+        const card = Q.list && Q.list.closest('.card');
+        if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 80);
+    });
+    $('#reminder-dismiss').addEventListener('click', () => {
+      const banner = $('#reminder-banner');
+      try { sessionStorage.setItem(BANNER_DISMISS_KEY, banner.dataset.signature || ''); } catch (e) { /* ignore */ }
+      banner.hidden = true;
+    });
+
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape') return;
-      const modal = $('.modal:not([hidden])');
-      if (modal) closeModal(modal);
+      const openModals = $$('.modal:not([hidden])');
+      if (openModals.length) closeModal(openModals[openModals.length - 1]); // topmost modal first
       else if (sidebar.classList.contains('is-open')) closeDrawer();
     });
 
@@ -1780,6 +2557,11 @@
     });
 
     window.addEventListener('hashchange', () => showTab(location.hash.replace('#', ''), { updateHash: false }));
+
+    // When you come back to the tab (or a new day starts), refresh "due today" information
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) { renderDashboard(); renderQueue(); }
+    });
 
     $('#clear-activity-btn').addEventListener('click', () => {
       state.activity = [];
@@ -1791,6 +2573,7 @@
     window.addEventListener('storage', (e) => {
       if (e.key && e.key.startsWith('devflow_') && e.key !== KEYS.theme) {
         loadState();
+        applyProfileLinks();
         renderAll();
       }
     });
@@ -1810,22 +2593,26 @@
     safely('footer year', () => { $('#year').textContent = new Date().getFullYear(); });
 
     loadState();
+    safely('profile links', applyProfileLinks);
 
     safely('global handlers', bindGlobal);
     safely('social studio', bindSocial);
     safely('post image', bindPostImage);
+    safely('post AI', bindPostAi);
     safely('job tracker', bindJobs);
+    safely('job AI', bindJobAi);
     safely('portfolio', bindPortfolio);
     safely('contact form', bindContact);
     safely('prompt generator', bindPromptGenerator);
+    safely('settings', bindSettings);
     safely('backup', bindBackup);
 
     safely('initial editor', resetEditor);   // fills name/headline from the saved profile and draws the empty preview
     safely('initial job form', resetJobForm);
     safely('initial render', renderAll);
 
-    // Refresh relative times ("5m ago") once a minute
-    setInterval(() => safely('activity refresh', renderActivity), 60000);
+    // Refresh relative times and the "due today" banner once a minute
+    setInterval(() => safely('minute refresh', () => { renderActivity(); renderReminder(); renderQueue(); }), 60000);
 
     safely('initial tab', () => showTab(location.hash.replace('#', '') || 'dashboard', { updateHash: false }));
   }
