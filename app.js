@@ -715,10 +715,10 @@
     const model = opts.model || state.settings.geminiModel;
     if (!MODEL_RE.test(model)) throw makeError('BAD_MODEL', 'The Gemini model name is not valid.');
 
-    const url = `${CONFIG.geminiBase}${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
-    const canDisableThinking = /2\.5-flash/.test(model); // keeps answers fast and avoids token waste
+    const buildUrl = (targetModel) =>
+      `${CONFIG.geminiBase}${encodeURIComponent(targetModel)}:generateContent?key=${encodeURIComponent(key)}`;
 
-    const buildBody = (withThinkingOff) => {
+    const buildBody = (withThinkingOff, targetModel) => {
       const body = {
         contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
         generationConfig: {
@@ -727,15 +727,30 @@
         }
       };
       if (opts.system) body.systemInstruction = { parts: [{ text: opts.system }] };
-      if (withThinkingOff) body.generationConfig.thinkingConfig = { thinkingBudget: 0 };
+      if (withThinkingOff && /2\.5-flash/.test(targetModel)) {
+        body.generationConfig.thinkingConfig = { thinkingBudget: 0 };
+      }
       return body;
     };
 
-    let res = await geminiFetch(url, buildBody(canDisableThinking));
+    let activeModel = model;
+    let canDisableThinking = /2\.5-flash/.test(activeModel);
+    let res = await geminiFetch(buildUrl(activeModel), buildBody(canDisableThinking, activeModel));
+
     if (!res.ok && res.status === 400 && canDisableThinking) {
+      const peek = await res.clone().text();
+      if (/thinking/i.test(peek)) {
+        res = await geminiFetch(buildUrl(activeModel), buildBody(false, activeModel));
+      }
+    }
+
+    if (!res.ok && res.status === 404 && activeModel !== 'gemini-2.0-flash') {
+      activeModel = 'gemini-2.0-flash';
+      res = await geminiFetch(buildUrl(activeModel), buildBody(false, activeModel));
+    } {
       // Some model versions do not accept thinkingConfig: retry once without it
       const peek = await res.clone().text();
-      if (/thinking/i.test(peek)) res = await geminiFetch(url, buildBody(false));
+      if (/thinking/i.test(peek)) res = await geminiFetch(buildUrl(activeModel), buildBody(false, activeModel));
     }
     if (!res.ok) throw await geminiHttpError(res);
 
