@@ -699,7 +699,9 @@
     if (res.status === 401 || res.status === 403) {
       return makeError('BAD_KEY', 'Gemini denied access. Check your API key, its restrictions and your region.');
     }
-    if (res.status === 404) return makeError('BAD_MODEL', 'Model not found. Check the model name in AI & Profile Settings.');
+   if (res.status === 404) {
+  return makeError('BAD_MODEL', `Model not found (404)${msg ? ': ' + msg.slice(0, 140) : ''}.`);
+}
     if (res.status === 429) return makeError('QUOTA', 'Free quota or rate limit reached. Wait a minute and try again.');
     if (res.status >= 500) return makeError('SERVER', 'Gemini is temporarily unavailable. Please try again shortly.');
     return makeError('HTTP', `Gemini request failed (${res.status}).`);
