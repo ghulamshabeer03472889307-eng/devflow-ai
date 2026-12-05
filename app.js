@@ -60,7 +60,7 @@
   const CATEGORY_EMOJI = { wordpress: '📰', woocommerce: '🛒', frontend: '⚡' };
   const CATEGORY_THUMB = { wordpress: 'b', woocommerce: 'a', frontend: 'c' };
   const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{2,59}$/;
-  const KEY_RE = /^[A-Za-z0-9_-]{20,}$/;
+ const KEY_RE = /^(?:AIza|AQ\.)[A-Za-z0-9._-]{16,}$/;
 
   /* Demo projects shown on first launch. Edit them inside the app with the "Edit" button on each card. */
   const DEFAULT_PROJECTS = [
