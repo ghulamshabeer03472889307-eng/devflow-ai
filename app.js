@@ -35,7 +35,7 @@
     ownerName: 'Ghulam Shabeer',
     ownerHeadline: 'WordPress, WooCommerce & Frontend Developer',
     defaultModel: 'gemini-2.5-flash',
-    geminiBase: 'https://aiplatform.googleapis.com/v1/publishers/google/models/',
+    geminiBase: 'https://generativelanguage.googleapis.com/v1beta/models/',
     maxActivity: 15
   };
 
@@ -769,3 +769,613 @@
     }
     return text;
   }
+
+  /* ---------------------------------------------------------
+  8. SOCIAL POST STUDIO
+     --------------------------------------------------------- */
+  let editingPostId = null;
+  let postImage = '';
+  let postUndo = null;
+
+  function renderPostPreview() {
+    const name = $('#post-author').value.trim() || 'Your Name';
+    const headline = $('#post-headline').value.trim() || 'Your headline';
+    const content = $('#post-content').value.trim();
+    const hashtags = $('#post-hashtags').value.trim();
+    const text = [content, hashtags].filter(Boolean).join('\n\n');
+
+    ['li', 'fb'].forEach((prefix) => {
+      $(`#${prefix}-name`).textContent = name;
+      $(`#${prefix}-avatar`).textContent = name.slice(0, 1).toUpperCase() || 'Y';
+      if (prefix === 'li') $('#li-headline').textContent = headline;
+      const body = $(`#${prefix}-body`);
+      body.classList.toggle('is-placeholder', !text);
+      body.textContent = text || 'Your post preview will appear here as you type.';
+      const media = $(`#${prefix}-media`);
+      media.hidden = !postImage;
+      if (postImage) $(`#${prefix}-image`).src = postImage;
+    });
+    $('#char-count').textContent = $('#post-content').value.length;
+  }
+
+  function resetPostForm() {
+    editingPostId = null;
+    postImage = '';
+    postUndo = null;
+    $('#post-form').reset();
+    $('#post-status-badge').textContent = 'Draft';
+    $('#post-status-badge').className = 'badge badge--draft';
+    $('#post-image-box').hidden = true;
+    $('#post-ai-undo').hidden = true;
+    clearAllErrors($('#post-form'));
+    renderPostPreview();
+  }
+
+  function collectPost() {
+    return sanitizePost({
+      id: editingPostId,
+      title: $('#post-title').value,
+      author: $('#post-author').value,
+      headline: $('#post-headline').value,
+      content: $('#post-content').value,
+      hashtags: $('#post-hashtags').value,
+      image: postImage,
+      target: $('#post-copy-target').value,
+      status: $('#post-status').value,
+      scheduledFor: $('#post-schedule').value,
+      createdAt: editingPostId ? (state.posts.find((p) => p.id === editingPostId)?.createdAt || nowISO()) : nowISO(),
+      updatedAt: nowISO()
+    });
+  }
+
+  function savePost(event) {
+    if (event) event.preventDefault();
+    clearAllErrors($('#post-form'));
+    if (!$('#post-content').value.trim()) {
+      setError($('#post-content'), 'Please write or generate some post content.');
+      $('#post-content').focus();
+      return;
+    }
+    const post = collectPost();
+    if (!post) return;
+    if (editingPostId) {
+      const i = state.posts.findIndex((p) => p.id === editingPostId);
+      if (i >= 0) state.posts[i] = post;
+      logActivity(`Updated post “${postLabel(post)}”`);
+    } else {
+      state.posts.unshift(post);
+      logActivity(`Saved draft “${postLabel(post)}”`);
+    }
+    if (!Store.set(KEYS.posts, state.posts)) return;
+    toast(editingPostId ? 'Post updated.' : 'Post saved.');
+    editingPostId = post.id;
+    renderPosts();
+    renderDashboard();
+  }
+
+  function editPost(id) {
+    const post = state.posts.find((p) => p.id === id);
+    if (!post) return;
+    editingPostId = post.id;
+    postImage = post.image;
+    $('#post-title').value = post.title;
+    $('#post-author').value = post.author;
+    $('#post-headline').value = post.headline;
+    $('#post-content').value = post.content;
+    $('#post-hashtags').value = post.hashtags;
+    $('#post-copy-target').value = post.target;
+    $('#post-status').value = post.status;
+    $('#post-schedule').value = post.scheduledFor;
+    $('#post-status-badge').textContent = post.status;
+    $('#post-status-badge').className = 'badge ' + (post.status === 'Approved' ? 'badge--approved' : 'badge--draft');
+    $('#post-image-box').hidden = !postImage;
+    if (postImage) $('#post-image-preview').src = postImage;
+    renderPostPreview();
+    showTab('social', { updateHash: true });
+    $('#post-content').focus();
+  }
+
+  function renderPosts() {
+    const filter = $('#post-filter').value;
+    const posts = state.posts.filter((p) => filter === 'all' || p.status === filter);
+    $('#posts-list').innerHTML = posts.map((p) => `<li class="item">
+      <div class="item__main"><div class="item__title">${esc(postLabel(p))} <span class="badge ${p.status === 'Approved' ? 'badge--approved' : 'badge--draft'}">${esc(p.status)}</span></div>
+      <div class="item__meta">${esc(p.target === 'facebook' ? 'Facebook' : 'LinkedIn')} · ${esc(formatDate(p.updatedAt))}${p.scheduledFor ? ' · Due ' + esc(formatDay(p.scheduledFor)) : ''}</div>
+      <div class="item__excerpt">${esc(p.content)}</div></div>
+      <div class="item__actions">
+        <button class="btn btn--ghost btn--sm" type="button" data-edit-post="${esc(p.id)}">Edit</button>
+        <button class="btn btn--secondary btn--sm" type="button" data-copy-post="${esc(p.id)}">Copy</button>
+        <button class="btn btn--danger btn--sm" type="button" data-delete-post="${esc(p.id)}">Delete</button>
+      </div></li>`).join('');
+    $('#posts-empty').hidden = posts.length > 0;
+
+    const queue = [...state.posts].filter((p) => p.scheduledFor).sort((a, b) => a.scheduledFor.localeCompare(b.scheduledFor));
+    $('#queue-count').textContent = queue.length;
+    $('#queue-list').innerHTML = queue.map((p) => `<li class="item ${p.scheduledFor <= todayStr() && !p.postedAt ? 'item--due' : ''}">
+      <div class="item__main"><div class="item__title">${esc(postLabel(p))} <span class="badge ${p.status === 'Approved' ? 'badge--approved' : 'badge--draft'}">${esc(p.status)}</span></div>
+      <div class="item__meta">${esc(formatDay(p.scheduledFor))}${p.postedAt ? ' · Posted' : ''}</div></div>
+      <div class="item__actions">
+        <button class="btn btn--ghost btn--sm" type="button" data-edit-post="${esc(p.id)}">Review</button>
+        ${p.status === 'Approved' && !p.postedAt ? `<button class="btn btn--primary btn--sm" type="button" data-mark-posted="${esc(p.id)}">Mark posted</button>` : ''}
+      </div></li>`).join('');
+    $('#queue-empty').hidden = queue.length > 0;
+  }
+
+  function setButtonLoading(button, loading) {
+    if (!button) return;
+    button.disabled = loading;
+    button.classList.toggle('is-loading', loading);
+  }
+
+  async function generatePostAI() {
+    const input = $('#post-content').value.trim();
+    if (!input) { setError($('#post-content'), 'Enter a topic or rough draft first.'); $('#post-content').focus(); return; }
+    const button = $('#post-ai-btn');
+    setButtonLoading(button, true);
+    try {
+      const platform = $('#post-copy-target').value === 'facebook' ? 'Facebook' : 'LinkedIn';
+      const tone = $('#post-ai-tone').value;
+      const bio = state.settings.bio;
+      const prompt = `Write an original ${tone.toLowerCase()} ${platform} post.\nAbout the author: ${bio || CONFIG.ownerName + ', ' + CONFIG.ownerHeadline}.\nTopic or rough draft: ${input}\nReturn only the post text, with a strong hook, useful body, short conclusion, and relevant hashtags. No title or commentary.`;
+      const result = await callGemini(prompt, { temperature: 0.85, maxTokens: 1200 });
+      postUndo = $('#post-content').value;
+      $('#post-content').value = result;
+      $('#post-ai-undo').hidden = false;
+      renderPostPreview();
+      toast('Post generated with Gemini.');
+      logActivity('Generated a social post with Gemini AI');
+    } catch (err) { toast(err.message || 'Could not generate the post.', 'error', 4000); }
+    finally { setButtonLoading(button, false); }
+  }
+
+  /* ---------------------------------------------------------
+  9. JOB TRACKER
+     --------------------------------------------------------- */
+  let editingJobId = null;
+  let jobUndo = null;
+
+  function resetJobForm() {
+    editingJobId = null;
+    jobUndo = null;
+    $('#job-form').reset();
+    $('#job-form-title').textContent = 'Add Job Application';
+    $('#job-status-badge').className = 'badge badge--draft';
+    $('#job-ai-undo').hidden = true;
+    clearAllErrors($('#job-form'));
+    $('#pitch-count').textContent = '0';
+  }
+
+  function collectJob() {
+    return sanitizeJob({
+      id: editingJobId,
+      company: $('#job-company').value,
+      role: $('#job-role').value,
+      link: $('#job-link').value,
+      email: $('#job-email').value,
+      status: $('#job-status').value,
+      subject: $('#job-subject').value,
+      source: $('#job-source').value,
+      pitch: $('#job-pitch').value,
+      createdAt: editingJobId ? (state.jobs.find((j) => j.id === editingJobId)?.createdAt || nowISO()) : nowISO(),
+      updatedAt: nowISO()
+    });
+  }
+
+  function saveJob(event) {
+    if (event) event.preventDefault();
+    clearAllErrors($('#job-form'));
+    let valid = true;
+    if (!$('#job-company').value.trim()) { setError($('#job-company'), 'Company name is required.'); valid = false; }
+    if (!$('#job-role').value.trim()) { setError($('#job-role'), 'Role is required.'); valid = false; }
+    if ($('#job-email').value.trim() && !isEmail($('#job-email').value.trim())) { setError($('#job-email'), 'Enter a valid email address.'); valid = false; }
+    if (!valid) return;
+    const job = collectJob();
+    if (!job) return;
+    if (editingJobId) {
+      const i = state.jobs.findIndex((j) => j.id === editingJobId);
+      if (i >= 0) state.jobs[i] = job;
+      logActivity(`Updated ${job.company} application`);
+    } else {
+      state.jobs.unshift(job);
+      logActivity(`Added ${job.company} — ${job.role}`);
+    }
+    if (!Store.set(KEYS.jobs, state.jobs)) return;
+    toast(editingJobId ? 'Job updated.' : 'Job added.');
+    editingJobId = job.id;
+    renderJobs();
+    renderDashboard();
+  }
+
+  function editJob(id) {
+    const job = state.jobs.find((j) => j.id === id);
+    if (!job) return;
+    editingJobId = job.id;
+    $('#job-form-title').textContent = 'Edit Job Application';
+    $('#job-company').value = job.company;
+    $('#job-role').value = job.role;
+    $('#job-link').value = job.link;
+    $('#job-email').value = job.email;
+    $('#job-status').value = job.status;
+    $('#job-subject').value = job.subject;
+    $('#job-source').value = job.source;
+    $('#job-pitch').value = job.pitch;
+    $('#job-status-badge').textContent = job.status;
+    $('#job-status-badge').className = 'badge ' + (job.status === 'Interview' ? 'badge--interview' : job.status === 'Applied' ? 'badge--approved' : 'badge--draft');
+    $('#pitch-count').textContent = job.pitch.length;
+    showTab('jobs', { updateHash: true });
+    $('#job-company').focus();
+  }
+
+  function renderJobs() {
+    const search = ($('#job-search').value || '').toLowerCase().trim();
+    const filter = $('#job-filter').value;
+    const jobs = state.jobs.filter((j) => (filter === 'all' || j.status === filter) && (!search || `${j.company} ${j.role}`.toLowerCase().includes(search)));
+    $('#jobs-count').textContent = jobs.length;
+    $('#jobs-list').innerHTML = jobs.map((j) => `<li class="item">
+      <div class="item__main"><div class="item__title">${esc(j.role)} <span class="muted">at</span> ${esc(j.company)} <span class="badge ${j.status === 'Interview' ? 'badge--interview' : j.status === 'Applied' ? 'badge--approved' : 'badge--draft'}">${esc(j.status)}</span></div>
+      <div class="item__meta">${j.link ? `<a class="job-link" href="${esc(j.link)}" target="_blank" rel="noopener noreferrer">${esc(j.link)}</a><br>` : ''}${j.email ? esc(j.email) + ' · ' : ''}Updated ${esc(formatDate(j.updatedAt))}</div></div>
+      <div class="item__actions">
+        <button class="btn btn--ghost btn--sm" type="button" data-edit-job="${esc(j.id)}">Edit</button>
+        <button class="btn btn--secondary btn--sm" type="button" data-copy-job="${esc(j.id)}">Copy pitch</button>
+        <button class="btn btn--danger btn--sm" type="button" data-delete-job="${esc(j.id)}">Delete</button>
+      </div></li>`).join('');
+    $('#jobs-empty').hidden = jobs.length > 0;
+  }
+
+  async function generateJobAI(kind) {
+    const source = $('#job-source').value.trim();
+    const company = $('#job-company').value.trim();
+    const role = $('#job-role').value.trim();
+    if (!source) { setError($('#job-source'), 'Paste the job description or HR email first.'); $('#job-source').focus(); return; }
+    const button = kind === 'reply' ? $('#job-ai-reply-btn') : $('#job-ai-pitch-btn');
+    setButtonLoading(button, true);
+    try {
+      const bio = state.settings.bio;
+      const prompt = kind === 'reply'
+        ? `Write a professional, concise email reply to the HR email below. Applicant: ${bio || CONFIG.ownerName}. Company: ${company || 'the company'}; role: ${role || 'the role'}.\nHR email/job context:\n${source}\nReturn only the email, including a subject on the first line as “Subject: …”.`
+        : `Write a concise, specific job application pitch/cover letter. Applicant: ${bio || CONFIG.ownerName + ', ' + CONFIG.ownerHeadline}. Company: ${company || 'the company'}; role: ${role || 'the role'}.\nJob description:\n${source}\nReturn only the email, including a subject on the first line as “Subject: …” and 150–220 words of body. Do not invent employers or credentials.`;
+      const result = await callGemini(prompt, { temperature: 0.7, maxTokens: 1500 });
+      jobUndo = $('#job-pitch').value;
+      $('#job-pitch').value = result.replace(/^Subject:\s*[^\n]+\n*/i, (subject) => {
+        $('#job-subject').value = subject.replace(/^Subject:\s*/i, '').trim();
+        return '';
+      }).trim();
+      $('#pitch-count').textContent = $('#job-pitch').value.length;
+      $('#job-ai-undo').hidden = false;
+      toast(kind === 'reply' ? 'HR reply generated.' : 'Cover letter generated.');
+      logActivity(`Generated ${kind === 'reply' ? 'an HR reply' : 'a cover letter'} with Gemini AI`);
+    } catch (err) { toast(err.message || 'Could not generate the pitch.', 'error', 4000); }
+    finally { setButtonLoading(button, false); }
+  }
+
+  /* ---------------------------------------------------------
+  10. PORTFOLIO
+     --------------------------------------------------------- */
+  let editingProjectId = null;
+  let projectImage = '';
+
+  function renderProjects(filter = 'all') {
+    const projects = filter === 'all' ? state.projects : state.projects.filter((p) => p.category === filter);
+    $('#portfolio-grid').innerHTML = projects.length ? projects.map((p) => {
+      const thumb = p.thumb || CATEGORY_THUMB[p.category] || 'c';
+      return `<article class="project-card"><div class="project-card__thumb project-card__thumb--${esc(thumb)}${p.image ? ' has-image' : ''}">
+        <span aria-hidden="true">${esc(p.emoji || CATEGORY_EMOJI[p.category] || '◆')}</span>${p.image ? `<img src="${esc(p.image)}" alt="${esc(p.title)} preview" />` : ''}
+        </div><div class="project-card__body"><span class="badge badge--cat">${esc(p.label || CATEGORY_LABEL[p.category])}</span>
+        <h3>${esc(p.title)}</h3><p>${esc(p.description)}</p><ul class="tags">${p.tags.map((tag) => `<li>${esc(tag)}</li>`).join('')}</ul>
+        <div class="item__actions"><button class="btn btn--secondary btn--sm" type="button" data-edit-project="${esc(p.id)}">Edit</button>${p.url ? `<a class="btn btn--primary btn--sm" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">Visit Project ↗</a>` : ''}</div></div></article>`;
+    }).join('') : '<p class="empty-state">No projects in this category yet.</p>';
+  }
+
+  /* ---------------------------------------------------------
+  11. CONTACT
+     --------------------------------------------------------- */
+  function submitContact(event) {
+    event.preventDefault();
+    clearAllErrors($('#contact-form'));
+    let valid = true;
+    if (!$('#contact-name').value.trim()) { setError($('#contact-name'), 'Your name is required.'); valid = false; }
+    if (!isEmail($('#contact-email').value.trim())) { setError($('#contact-email'), 'Enter a valid email address.'); valid = false; }
+    if (!$('#contact-message').value.trim()) { setError($('#contact-message'), 'A project message is required.'); valid = false; }
+    if (!valid) return;
+    const subject = encodeURIComponent(`Project enquiry: ${$('#contact-type').value}`);
+    const body = encodeURIComponent(`Name: ${$('#contact-name').value.trim()}\nEmail: ${$('#contact-email').value.trim()}\nProject type: ${$('#contact-type').value}\n\n${$('#contact-message').value.trim()}`);
+    closeModal($('#hire-modal'));
+    openExternal(`mailto:${CONFIG.contactEmail}?subject=${subject}&body=${body}`);
+  }
+
+  /* ---------------------------------------------------------
+  12. SMART PROMPTS
+     --------------------------------------------------------- */
+  function generateClaudePrompt() {
+    const input = $('#prompt-input').value.trim();
+    if (!input) { setError($('#prompt-input'), 'Enter a topic or paste source text.'); $('#prompt-input').focus(); return false; }
+    const type = $('#prompt-type').value;
+    const tone = $('#prompt-tone').value;
+    const objectives = { linkedin: 'a polished LinkedIn post', facebook: 'a polished Facebook post', cover: 'a concise job application email', proposal: 'a persuasive freelance proposal' };
+    $('#prompt-output').value = `Act as an experienced ${CONFIG.ownerHeadline}.\nWrite ${objectives[type]} in a ${tone.toLowerCase()} tone for ${CONFIG.ownerName}.\nUse this context:\n${input}\nRequirements:\n- Do not invent experience or facts\n- Keep the writing natural and specific\n- Return only the final copy\n- Include a strong opening and clear call to action`;
+    return true;
+  }
+
+  async function generatePromptAI() {
+    if (!$('#prompt-input').value.trim()) { setError($('#prompt-input'), 'Enter a topic or paste source text.'); $('#prompt-input').focus(); return; }
+    const button = $('#prompt-ai-btn');
+    setButtonLoading(button, true);
+    try {
+      const type = $('#prompt-type').value;
+      const tone = $('#prompt-tone').value;
+      const result = await callGemini(`Write the requested ${type} content in a ${tone.toLowerCase()} tone.\nContext: ${$('#prompt-input').value.trim()}\nAuthor: ${state.settings.bio || CONFIG.ownerName + ', ' + CONFIG.ownerHeadline}\nReturn only the final content, without explanations.`, { temperature: 0.85, maxTokens: 1800 });
+      $('#prompt-ai-output').value = result;
+      $('#prompt-ai-result').hidden = false;
+      toast('Gemini result ready.');
+    } catch (err) { toast(err.message || 'Gemini could not generate this result.', 'error', 4000); }
+    finally { setButtonLoading(button, false); }
+  }
+
+  /* ---------------------------------------------------------
+  13. SETTINGS
+     --------------------------------------------------------- */
+  function updateKeyStatus() {
+    const key = getGeminiKey();
+    $('#set-key-status').textContent = key ? 'Saved key detected on this browser.' : 'No API key saved.';
+    $('#set-key-remove').hidden = !key;
+  }
+
+  modalHooks['settings-modal'] = () => {
+    $('#set-gemini-key').value = '';
+    $('#set-model').value = state.settings.geminiModel;
+    $('#set-fiverr').value = state.settings.fiverrUrl;
+    $('#set-bio').value = state.settings.bio;
+    updateKeyStatus();
+  };
+
+  function saveSettings(event) {
+    event.preventDefault();
+    clearAllErrors($('#settings-form'));
+    let valid = true;
+    const model = $('#set-model').value.trim();
+    const fiverr = $('#set-fiverr').value.trim();
+    const enteredKey = $('#set-gemini-key').value.trim();
+    if (!MODEL_RE.test(model)) { setError($('#set-model'), 'Enter a valid Gemini model name.'); valid = false; }
+    if (fiverr && !normalizeUrl(fiverr)) { setError($('#set-fiverr'), 'Enter a valid profile URL.'); valid = false; }
+    if (enteredKey && !KEY_RE.test(enteredKey)) { setError($('#set-gemini-key'), 'That key format does not look valid (it should start with AIza or AQ.).'); valid = false; }
+    if (!valid) return;
+
+    if (enteredKey && !setGeminiKey(enteredKey)) return;
+    const settings = sanitizeSettings({ fiverrUrl: fiverr, geminiModel: model, bio: $('#set-bio').value });
+    if (!Store.set(KEYS.settings, settings)) return;
+    state.settings = settings;
+    applyProfileLinks();
+    updateKeyStatus();
+    toast('Settings saved.');
+  }
+
+  async function testGeminiConnection() {
+    const key = $('#set-gemini-key').value.trim() || getGeminiKey();
+    const model = $('#set-model').value.trim() || state.settings.geminiModel;
+    if (!key) { setError($('#set-gemini-key'), 'Paste or save an API key first.'); return; }
+    if (!KEY_RE.test(key)) { setError($('#set-gemini-key'), 'That key format does not look valid.'); return; }
+    const button = $('#set-test-btn');
+    setButtonLoading(button, true);
+    try {
+      await callGemini('Reply with exactly: Connection successful.', { key, model, temperature: 0, maxTokens: 32 });
+      toast('Gemini connection successful!');
+    } catch (err) { toast(err.message || 'Gemini connection failed.', 'error', 5000); }
+    finally { setButtonLoading(button, false); }
+  }
+
+  /* ---------------------------------------------------------
+  14. EXPORT / IMPORT
+     --------------------------------------------------------- */
+  function exportBackup() {
+    const backup = {
+      version: 1,
+      exportedAt: nowISO(),
+      posts: state.posts,
+      jobs: state.jobs,
+      projects: state.projects,
+      activity: state.activity,
+      profile: state.profile,
+      settings: state.settings
+    };
+    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `devflow-backup-${todayStr()}.json`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast('Backup exported. API key is not included.');
+  }
+
+  async function importBackup(file) {
+    try {
+      const text = await file.text();
+      const data = JSON.parse(text);
+      if (!data || typeof data !== 'object') throw new Error('Invalid backup');
+      state.posts = sanitizeList(data.posts, sanitizePost);
+      state.jobs = sanitizeList(data.jobs, sanitizeJob);
+      state.projects = sanitizeList(data.projects, sanitizeProject);
+      state.activity = sanitizeList(data.activity, sanitizeActivity).slice(0, CONFIG.maxActivity);
+      state.profile = { author: clamp(data.profile?.author, 60), headline: clamp(data.profile?.headline, 100) };
+      state.settings = sanitizeSettings(data.settings);
+      Store.set(KEYS.posts, state.posts); Store.set(KEYS.jobs, state.jobs);
+      Store.set(KEYS.projects, state.projects); Store.set(KEYS.activity, state.activity);
+      Store.set(KEYS.profile, state.profile); Store.set(KEYS.settings, state.settings);
+      applyProfileLinks(); renderAll();
+      toast('Backup imported successfully.');
+    } catch (err) { toast('Could not import this backup. Choose a valid DevFlow JSON file.', 'error', 4000); }
+  }
+
+  /* ---------------------------------------------------------
+  15. INIT AND EVENT WIRING
+     --------------------------------------------------------- */
+  function renderAll() {
+    renderDashboard();
+    renderPosts();
+    renderJobs();
+    renderProjects();
+    renderActivity();
+    renderPostPreview();
+  }
+
+  function init() {
+    loadState();
+    applyTheme(localStorage.getItem(KEYS.theme) || document.documentElement.getAttribute('data-theme') || 'light');
+    applyProfileLinks();
+    $('#year').textContent = new Date().getFullYear();
+
+    const hashTab = location.hash.replace('#', '');
+    showTab(TABS.includes(hashTab) ? hashTab : 'dashboard', { updateHash: false });
+
+    document.addEventListener('click', (event) => {
+      const tabButton = event.target.closest('[data-tab]');
+      if (tabButton) showTab(tabButton.dataset.tab);
+      const goto = event.target.closest('[data-goto]');
+      if (goto) showTab(goto.dataset.goto, { focus: goto.dataset.focus });
+      const modalButton = event.target.closest('[data-open-modal]');
+      if (modalButton) openModal(modalButton.dataset.openModal);
+      const closeButton = event.target.closest('[data-close-modal]');
+      if (closeButton) closeModal(closeButton.closest('.modal'));
+      const review = event.target.closest('[data-review-post]');
+      if (review) editPost(review.dataset.reviewPost);
+      const editPostButton = event.target.closest('[data-edit-post]');
+      if (editPostButton) editPost(editPostButton.dataset.editPost);
+      const deletePostButton = event.target.closest('[data-delete-post]');
+      if (deletePostButton) {
+        const id = deletePostButton.dataset.deletePost;
+        if (confirm('Delete this post?')) {
+          state.posts = state.posts.filter((p) => p.id !== id);
+          Store.set(KEYS.posts, state.posts); if (editingPostId === id) resetPostForm();
+          logActivity('Deleted a saved post'); renderPosts(); renderDashboard();
+        }
+      }
+      const copyPostButton = event.target.closest('[data-copy-post]');
+      if (copyPostButton) {
+        const post = state.posts.find((p) => p.id === copyPostButton.dataset.copyPost);
+        if (post) copyText([post.content, post.hashtags].filter(Boolean).join('\n\n')).then((ok) => toast(ok ? 'Post copied.' : 'Could not copy.', ok ? 'success' : 'error'));
+      }
+      const postedButton = event.target.closest('[data-mark-posted]');
+      if (postedButton) {
+        const post = state.posts.find((p) => p.id === postedButton.dataset.markPosted);
+        if (post) { post.postedAt = nowISO(); post.updatedAt = nowISO(); Store.set(KEYS.posts, state.posts); logActivity(`Marked “${postLabel(post)}” as posted`); renderPosts(); renderDashboard(); }
+      }
+      const editJobButton = event.target.closest('[data-edit-job]');
+      if (editJobButton) editJob(editJobButton.dataset.editJob);
+      const deleteJobButton = event.target.closest('[data-delete-job]');
+      if (deleteJobButton) {
+        const id = deleteJobButton.dataset.deleteJob;
+        if (confirm('Delete this application?')) {
+          state.jobs = state.jobs.filter((j) => j.id !== id);
+          Store.set(KEYS.jobs, state.jobs); if (editingJobId === id) resetJobForm();
+          logActivity('Deleted a job application'); renderJobs(); renderDashboard();
+        }
+      }
+      const copyJobButton = event.target.closest('[data-copy-job]');
+      if (copyJobButton) {
+        const job = state.jobs.find((j) => j.id === copyJobButton.dataset.copyJob);
+        if (job) copyText(`${job.subject ? job.subject + '\n\n' : ''}${job.pitch}`).then((ok) => toast(ok ? 'Pitch copied.' : 'Could not copy.', ok ? 'success' : 'error'));
+      }
+      const editProjectButton = event.target.closest('[data-edit-project]');
+      if (editProjectButton) editProject(editProjectButton.dataset.editProject);
+      const projectFilter = event.target.closest('[data-project-filter]');
+      if (projectFilter) {
+        $$('.filter-chips [data-project-filter]').forEach((b) => b.classList.toggle('is-active', b === projectFilter));
+        renderProjects(projectFilter.dataset.projectFilter);
+      }
+      const previewTab = event.target.closest('[data-preview]');
+      if (previewTab) {
+        $$('.preview-tabs [data-preview]').forEach((b) => { const active = b === previewTab; b.classList.toggle('is-active', active); b.setAttribute('aria-selected', String(active)); });
+        ['linkedin', 'facebook'].forEach((platform) => $('#preview-' + platform).classList.toggle('is-active', platform === previewTab.dataset.preview));
+      }
+      const quickDate = event.target.closest('[data-quick-date]');
+      if (quickDate) $('#post-schedule').value = addDaysStr(Number(quickDate.dataset.quickDate));
+    });
+
+    $('#menu-btn').addEventListener('click', openDrawer);
+    $('#sidebar-close').addEventListener('click', closeDrawer);
+    $('#overlay').addEventListener('click', closeDrawer);
+    $('#theme-toggle').addEventListener('click', toggleTheme);
+    window.addEventListener('hashchange', () => showTab(location.hash.replace('#', '') || 'dashboard', { updateHash: false }));
+
+    $('#post-form').addEventListener('submit', savePost);
+    clearErrorOnInput($('#post-form')); clearErrorOnInput($('#job-form')); clearErrorOnInput($('#settings-form')); clearErrorOnInput($('#contact-form')); clearErrorOnInput($('#prompt-form'));
+    $('#post-content').addEventListener('input', renderPostPreview);
+    $('#post-author').addEventListener('input', renderPostPreview);
+    $('#post-headline').addEventListener('input', renderPostPreview);
+    $('#post-hashtags').addEventListener('input', renderPostPreview);
+    $('#post-status').addEventListener('change', (event) => { $('#post-status-badge').textContent = event.target.value; $('#post-status-badge').className = 'badge ' + (event.target.value === 'Approved' ? 'badge--approved' : 'badge--draft'); });
+    $('#post-filter').addEventListener('change', renderPosts);
+    $('#clear-post-btn').addEventListener('click', resetPostForm);
+    $('#approve-copy-btn').addEventListener('click', async () => { $('#post-status').value = 'Approved'; $('#post-status-badge').textContent = 'Approved'; $('#post-status-badge').className = 'badge badge--approved'; savePost(); const post = collectPost(); if (post) { const ok = await copyText([post.content, post.hashtags].filter(Boolean).join('\n\n')); toast(ok ? 'Post approved and copied.' : 'Post approved, but copying failed.', ok ? 'success' : 'error'); } });
+    $('#post-ai-btn').addEventListener('click', generatePostAI);
+    $('#post-ai-undo').addEventListener('click', () => { if (postUndo !== null) { $('#post-content').value = postUndo; postUndo = null; $('#post-ai-undo').hidden = true; renderPostPreview(); } });
+    $('#post-image').addEventListener('change', async (event) => {
+      const file = event.target.files && event.target.files[0]; if (!file) return;
+      try { postImage = await resizeImageFile(file); $('#post-image-preview').src = postImage; $('#post-image-box').hidden = false; renderPostPreview(); } catch (err) { setError($('#post-image'), err.message); }
+    });
+    $('#post-image-remove').addEventListener('click', () => { postImage = ''; $('#post-image').value = ''; $('#post-image-box').hidden = true; renderPostPreview(); });
+
+    $('#job-form').addEventListener('submit', saveJob);
+    $('#reset-job-btn').addEventListener('click', resetJobForm);
+    $('#job-search').addEventListener('input', renderJobs);
+    $('#job-filter').addEventListener('change', renderJobs);
+    $('#job-status').addEventListener('change', (event) => { $('#job-status-badge').textContent = event.target.value; $('#job-status-badge').className = 'badge ' + (event.target.value === 'Interview' ? 'badge--interview' : event.target.value === 'Applied' ? 'badge--approved' : 'badge--draft'); });
+    $('#job-pitch').addEventListener('input', () => { $('#pitch-count').textContent = $('#job-pitch').value.length; });
+    $('#job-ai-pitch-btn').addEventListener('click', () => generateJobAI('pitch'));
+    $('#job-ai-reply-btn').addEventListener('click', () => generateJobAI('reply'));
+    $('#job-ai-undo').addEventListener('click', () => { if (jobUndo !== null) { $('#job-pitch').value = jobUndo; jobUndo = null; $('#job-ai-undo').hidden = true; $('#pitch-count').textContent = $('#job-pitch').value.length; } });
+    $('#copy-gmail-btn').addEventListener('click', async () => { const ok = await copyText(`${$('#job-subject').value ? $('#job-subject').value + '\n\n' : ''}${$('#job-pitch').value}`); toast(ok ? 'Gmail content copied.' : 'Could not copy.', ok ? 'success' : 'error'); });
+    $('#open-gmail-btn').addEventListener('click', () => { const to = $('#job-email').value.trim(); const subject = encodeURIComponent($('#job-subject').value.trim()); const body = encodeURIComponent($('#job-pitch').value); openExternal(`https://mail.google.com/mail/?view=cm&fs=1${to ? '&to=' + encodeURIComponent(to) : ''}&su=${subject}&body=${body}`); });
+
+    $('#contact-form').addEventListener('submit', submitContact);
+
+    $('#prompt-form').addEventListener('submit', (event) => { event.preventDefault(); clearError($('#prompt-input')); if (generateClaudePrompt()) toast('Prompt generated for Claude.'); });
+    $('#prompt-ai-btn').addEventListener('click', generatePromptAI);
+    $('#prompt-copy-btn').addEventListener('click', async () => { const ok = await copyText($('#prompt-output').value); toast(ok ? 'Prompt copied.' : 'Nothing to copy.', ok ? 'success' : 'error'); });
+    $('#prompt-open-btn').addEventListener('click', async () => { if (!$('#prompt-output').value.trim()) generateClaudePrompt(); const ok = await copyText($('#prompt-output').value); openExternal('https://claude.ai/new'); toast(ok ? 'Prompt copied. Paste it into Claude.' : 'Could not copy the prompt.', ok ? 'success' : 'error', 4000); });
+    $('#prompt-ai-copy-btn').addEventListener('click', async () => { const ok = await copyText($('#prompt-ai-output').value); toast(ok ? 'AI result copied.' : 'Could not copy.', ok ? 'success' : 'error'); });
+    $('#prompt-ai-use-btn').addEventListener('click', () => { const result = $('#prompt-ai-output').value; if (!result) return; if ($('#prompt-type').value === 'linkedin' || $('#prompt-type').value === 'facebook') { $('#post-copy-target').value = $('#prompt-type').value; $('#post-content').value = result; renderPostPreview(); showTab('social'); } else { $('#job-pitch').value = result; $('#pitch-count').textContent = result.length; showTab('jobs'); } closeModal($('#prompt-modal')); });
+
+    $('#settings-form').addEventListener('submit', saveSettings);
+    $('#set-test-btn').addEventListener('click', testGeminiConnection);
+    $('#set-key-toggle').addEventListener('click', () => { const input = $('#set-gemini-key'); const show = input.type === 'password'; input.type = show ? 'text' : 'password'; $('#set-key-toggle').textContent = show ? 'Hide' : 'Show'; });
+    $('#set-key-remove').addEventListener('click', () => { removeGeminiKey(); $('#set-gemini-key').value = ''; updateKeyStatus(); toast('Saved Gemini key removed.'); });
+
+    $('#export-data-btn').addEventListener('click', exportBackup);
+    $('#import-data-btn').addEventListener('click', () => $('#import-file-input').click());
+    $('#import-file-input').addEventListener('change', (event) => { if (event.target.files && event.target.files[0]) importBackup(event.target.files[0]); event.target.value = ''; });
+
+    $('#clear-activity-btn').addEventListener('click', () => { state.activity = []; Store.set(KEYS.activity, state.activity); renderActivity(); toast('Activity cleared.'); });
+    $('#reminder-dismiss').addEventListener('click', () => { const banner = $('#reminder-banner'); try { sessionStorage.setItem(BANNER_DISMISS_KEY, banner.dataset.signature || ''); } catch (e) {} banner.hidden = true; });
+    $('#reminder-open').addEventListener('click', () => showTab('social'));
+
+    document.addEventListener('keydown', (event) => { if (event.key === 'Escape') { $$('.modal:not([hidden])').forEach(closeModal); if (sidebar.classList.contains('is-open')) closeDrawer(); } });
+
+    $('#add-project-btn').addEventListener('click', () => openProjectModal());
+    renderAll();
+  }
+
+  function openProjectModal() {
+    const title = prompt('Project title');
+    if (!title) return;
+    const category = prompt('Category: wordpress, woocommerce, or frontend', 'frontend');
+    const url = prompt('Project URL (optional)', '');
+    const project = sanitizeProject({ id: uid(), title, category: oneOf(category, CATEGORIES, 'frontend'), emoji: CATEGORY_EMOJI[oneOf(category, CATEGORIES, 'frontend')], thumb: CATEGORY_THUMB[oneOf(category, CATEGORIES, 'frontend')], description: 'Project description', tags: [], url });
+    if (project) { state.projects.unshift(project); Store.set(KEYS.projects, state.projects); logActivity(`Added project “${project.title}”`); renderProjects(); renderDashboard(); toast('Project added. Use Edit to update details.'); }
+  }
+
+  function editProject(id) {
+    const project = state.projects.find((p) => p.id === id);
+    if (!project) return;
+    const title = prompt('Project title', project.title);
+    if (title === null) return;
+    const description = prompt('Project description', project.description);
+    if (description === null) return;
+    const url = prompt('Project URL', project.url);
+    if (url === null) return;
+    Object.assign(project, sanitizeProject({ ...project, title, description, url }));
+    if (Store.set(KEYS.projects, state.projects)) { logActivity(`Updated project “${project.title}”`); renderProjects(); renderDashboard(); toast('Project updated.'); }
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
