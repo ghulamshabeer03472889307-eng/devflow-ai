@@ -57,6 +57,7 @@
   const BANNER_DISMISS_KEY = 'devflow_banner_dismissed'; // sessionStorage
 
   const TABS = ['dashboard', 'social', 'jobs', 'portfolio'];
+  let currentView = 'dashboard'; // plain variable: the active view lives here, never in the URL
   const POST_STATUSES = ['Draft', 'Approved'];
   const JOB_STATUSES = ['Draft', 'Applied', 'Interview'];
   const CATEGORIES = ['wordpress', 'woocommerce', 'frontend'];
@@ -495,6 +496,7 @@
   /** State-based tab switching. The address bar is never touched (no #hash, no ?query). */
   function showTab(name, { focus = null } = {}) {
     if (!TABS.includes(name)) name = 'dashboard';
+    currentView = name;
 
     TABS.forEach((t) => {
       const panel = $('#tab-' + t);
@@ -2865,9 +2867,9 @@
 
     // Always start on the Dashboard and strip any #hash from shared/old links (keeps path and any ?query untouched)
     safely('clean url', () => {
-      if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+      if (window.location.hash) { history.replaceState(null, '', window.location.pathname + window.location.search); }
     });
-    safely('initial tab', () => showTab('dashboard'));
+    safely('initial tab', () => showTab(currentView));
   }
 
   init();
