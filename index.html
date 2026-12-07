@@ -7,6 +7,20 @@
   <meta name="theme-color" content="#4f46e5" />
   <title>DevFlow AI — Personal Command Center &amp; Portfolio</title>
 
+  <!-- GitHub Pages SPA fallback, step 2 of 2 (step 1 is 404.html).
+       404.html sends /devflow-ai/jobs to /devflow-ai/?/jobs. This restores the clean path
+       BEFORE the stylesheet and app.js load, so relative asset URLs keep resolving to /devflow-ai/. -->
+  <script>
+    (function (l) {
+      try {
+        if (l.search.charAt(1) === '/') {
+          var route = l.search.slice(2).split('&')[0].replace(/~and~/g, '&').replace(/\/+$/, '');
+          history.replaceState(null, '', l.pathname.replace(/\/+$/, '') + '/' + route + l.hash);
+        }
+      } catch (e) { /* ignore */ }
+    })(window.location);
+  </script>
+
   <!-- Apply saved theme BEFORE first paint to prevent a light/dark flash -->
   <script>
     (function () {

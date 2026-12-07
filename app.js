@@ -57,7 +57,21 @@
   const BANNER_DISMISS_KEY = 'devflow_banner_dismissed'; // sessionStorage
 
   const TABS = ['dashboard', 'social', 'jobs', 'portfolio'];
-  let currentView = 'dashboard'; // plain variable: the active view lives here, never in the URL
+  let currentView = 'dashboard'; // the active view
+
+  /* Clean path routing for GitHub Pages: /devflow-ai/dashboard, /devflow-ai/jobs ...
+     BASE_PATH is the folder the app is served from ('/devflow-ai/' online, '/' on a local server).
+     It is detected from the URL, so nothing is hard-coded and the same code works everywhere. */
+  const BASE_PATH = (() => {
+    let p = location.pathname.replace(/index\.html$/, '');
+    const m = p.match(new RegExp('/(' + TABS.join('|') + ')/?$'));
+    if (m) p = p.slice(0, m.index + 1);
+    return p.endsWith('/') ? p : p + '/';
+  })();
+  const tabFromPath = () => {
+    const m = location.pathname.slice(BASE_PATH.length).replace(/\/+$/, '');
+    return TABS.includes(m) ? m : null;
+  };
   const POST_STATUSES = ['Draft', 'Approved'];
   const JOB_STATUSES = ['Draft', 'Applied', 'Interview'];
   const CATEGORIES = ['wordpress', 'woocommerce', 'frontend'];
@@ -494,9 +508,14 @@
   }
 
   /** State-based tab switching. The address bar is never touched (no #hash, no ?query). */
-  function showTab(name, { focus = null } = {}) {
+  function showTab(name, { focus = null, push = true } = {}) {
     if (!TABS.includes(name)) name = 'dashboard';
     currentView = name;
+
+    // Reflect the view in the path (never a #hash). Skipped when we are only reacting to Back/Forward or startup.
+    if (push && location.protocol !== 'file:' && tabFromPath() !== name) {
+      try { history.pushState({ tab: name }, '', BASE_PATH + name); } catch (e) { /* e.g. sandboxed preview: keep working without a URL change */ }
+    }
 
     TABS.forEach((t) => {
       const panel = $('#tab-' + t);
@@ -2773,6 +2792,9 @@
       if (window.innerWidth > 900 && sidebar.classList.contains('is-open')) closeDrawer();
     });
 
+    // Back / Forward buttons switch views without adding history entries
+    window.addEventListener('popstate', () => showTab(tabFromPath() || 'dashboard', { push: false }));
+
     // Skip link: focus <main> with JS so the address bar never gets "#main-content"
     const skip = $('.skip-link');
     if (skip) skip.addEventListener('click', (e) => {
@@ -2869,7 +2891,8 @@
     safely('clean url', () => {
       if (window.location.hash) { history.replaceState(null, '', window.location.pathname + window.location.search); }
     });
-    safely('initial tab', () => showTab(currentView));
+    // /devflow-ai/ stays clean and shows the Dashboard; /devflow-ai/jobs opens Jobs directly
+    safely('initial tab', () => showTab(tabFromPath() || 'dashboard', { push: false }));
   }
 
   init();

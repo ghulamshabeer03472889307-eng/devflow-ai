@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DevFlow AI</title>
+  <!-- GitHub Pages SPA fallback, step 1 of 2.
+       GitHub serves this file for any unknown URL such as /devflow-ai/jobs (refresh, shared link).
+       It forwards the visitor to /devflow-ai/?/jobs; index.html then restores /devflow-ai/jobs.
+       segmentCount = 1 because this is a PROJECT site (https://user.github.io/devflow-ai/).
+       Use 0 only for a user/organisation site or a custom domain served from the root. -->
+  <script>
+    var segmentCount = 1;
+    var l = window.location;
+    var parts = l.pathname.split('/');
+    var base = parts.slice(0, 1 + segmentCount).join('/');
+    var route = parts.slice(1 + segmentCount).join('/').replace(/&/g, '~and~');
+    l.replace(l.protocol + '//' + l.host + base + '/?/' + route + l.hash);
+  </script>
+</head>
+<body>Redirecting…</body>
+</html>
