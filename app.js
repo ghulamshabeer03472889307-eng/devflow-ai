@@ -492,7 +492,8 @@
     menuBtn.setAttribute('aria-expanded', 'false');
   }
 
-  function showTab(name, { focus = null, updateHash = true } = {}) {
+  /** State-based tab switching. The address bar is never touched (no #hash, no ?query). */
+  function showTab(name, { focus = null } = {}) {
     if (!TABS.includes(name)) name = 'dashboard';
 
     TABS.forEach((t) => {
@@ -513,10 +514,6 @@
     $('#page-title').textContent = panel.dataset.title;
     $('#page-subtitle').textContent = panel.dataset.subtitle;
     document.title = `${panel.dataset.title} · DevFlow AI`;
-
-    if (updateHash && location.hash !== '#' + name) {
-      try { history.replaceState(null, '', '#' + name); } catch (e) { /* ignore */ }
-    }
 
     closeDrawer();
     window.scrollTo({ top: 0 });
@@ -2774,7 +2771,13 @@
       if (window.innerWidth > 900 && sidebar.classList.contains('is-open')) closeDrawer();
     });
 
-    window.addEventListener('hashchange', () => showTab(location.hash.replace('#', ''), { updateHash: false }));
+    // Skip link: focus <main> with JS so the address bar never gets "#main-content"
+    const skip = $('.skip-link');
+    if (skip) skip.addEventListener('click', (e) => {
+      e.preventDefault();
+      const main = $('#main-content');
+      if (main) main.focus();
+    });
 
     // When you come back to the tab (or a new day starts), refresh "due today" information
     document.addEventListener('visibilitychange', () => {
@@ -2860,7 +2863,11 @@
     // Refresh relative times and the "due today" banner once a minute
     setInterval(() => safely('minute refresh', () => { renderActivity(); renderReminder(); renderQueue(); }), 60000);
 
-    safely('initial tab', () => showTab(location.hash.replace('#', '') || 'dashboard', { updateHash: false }));
+    // Always start on the Dashboard and strip any #hash from shared/old links (keeps path and any ?query untouched)
+    safely('clean url', () => {
+      if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+    });
+    safely('initial tab', () => showTab('dashboard'));
   }
 
   init();
