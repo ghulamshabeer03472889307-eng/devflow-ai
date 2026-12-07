@@ -590,27 +590,31 @@
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
       </button>
       <h3 id="hire-title">Contact / Hire Me</h3>
-      <p class="muted">Tell me about your project. This opens your email app with the message ready to send.</p>
+      <p class="muted" id="hire-intro">Tell me about your project, then choose how to send it: Gmail, WhatsApp, LinkedIn or Facebook.</p>
 
+      <!-- STEP 1: the inquiry form (IDs unchanged) -->
       <form id="contact-form" novalidate autocomplete="off">
         <div class="field">
           <label for="contact-name">Your name <span class="req">*</span></label>
-          <input type="text" id="contact-name" name="name" maxlength="80" required />
+          <input type="text" id="contact-name" name="name" maxlength="80" required autocomplete="name" />
           <span class="field-error" id="contact-name-error" role="alert"></span>
         </div>
         <div class="field">
-          <label for="contact-email">Your email <span class="req">*</span></label>
-          <input type="email" id="contact-email" name="email" required />
+          <label for="contact-email">Your email <span class="field-optional">(optional)</span></label>
+          <input type="email" id="contact-email" name="email" maxlength="120" autocomplete="email" aria-describedby="contact-email-hint contact-email-error" />
+          <span class="field-hint" id="contact-email-hint">Add it if you want a reply by email. Not needed for WhatsApp, LinkedIn or Facebook.</span>
           <span class="field-error" id="contact-email-error" role="alert"></span>
         </div>
         <div class="field">
           <label for="contact-type">Project type</label>
           <select id="contact-type" name="type">
             <option>WordPress website</option>
-            <option>WooCommerce store</option>
-            <option>Frontend / landing page</option>
+            <option>WooCommerce store &amp; fixes</option>
+            <option>Elementor landing page</option>
+            <option>Website QA &amp; bug debugging</option>
             <option>Speed optimization</option>
-            <option>Other</option>
+            <option>Frontend (HTML/CSS/JS)</option>
+            <option>Custom / Other</option>
           </select>
         </div>
         <div class="field">
@@ -619,10 +623,42 @@
           <span class="field-error" id="contact-message-error" role="alert"></span>
         </div>
         <div class="btn-row">
-          <button class="btn btn--primary" type="submit">Send Message</button>
+          <button class="btn btn--primary" type="submit">Continue</button>
           <button class="btn btn--ghost" type="button" data-close-modal>Cancel</button>
         </div>
       </form>
+
+      <!-- STEP 2: "Send via" panel (shown after the form is valid) -->
+      <div class="send-panel" id="contact-send-panel" hidden>
+        <p class="send-panel__label" id="contact-summary-label">Your inquiry</p>
+        <pre class="send-summary" id="contact-summary" tabindex="0" aria-labelledby="contact-summary-label"></pre>
+
+        <p class="send-panel__label">Send via</p>
+        <div class="send-grid">
+          <button type="button" class="send-btn send-btn--gmail" id="send-gmail-btn" data-send="gmail">
+            <span class="send-btn__badge" aria-hidden="true">G</span>
+            <span class="send-btn__text"><strong>Gmail</strong><small>Opens Gmail compose</small></span>
+          </button>
+          <button type="button" class="send-btn send-btn--whatsapp" id="send-whatsapp-btn" data-send="whatsapp">
+            <span class="send-btn__badge" aria-hidden="true">W</span>
+            <span class="send-btn__text"><strong>WhatsApp</strong><small>Opens chat with text</small></span>
+          </button>
+          <button type="button" class="send-btn send-btn--linkedin" id="send-linkedin-btn" data-send="linkedin">
+            <span class="send-btn__badge" aria-hidden="true">in</span>
+            <span class="send-btn__text"><strong>LinkedIn</strong><small>Copies text, opens site</small></span>
+          </button>
+          <button type="button" class="send-btn send-btn--facebook" id="send-facebook-btn" data-send="facebook">
+            <span class="send-btn__badge" aria-hidden="true">f</span>
+            <span class="send-btn__text"><strong>Facebook</strong><small>Copies text, opens site</small></span>
+          </button>
+        </div>
+        <p class="send-note" id="contact-send-note" role="status"></p>
+
+        <div class="btn-row">
+          <button class="btn btn--secondary" type="button" id="send-copy-btn">Copy Message</button>
+          <button class="btn btn--ghost" type="button" id="send-edit-btn">Edit Form</button>
+        </div>
+      </div>
     </div>
   </div>
 

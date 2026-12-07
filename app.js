@@ -29,8 +29,12 @@
      0. CONFIG & CONSTANTS
      --------------------------------------------------------- */
   const CONFIG = {
-    // The "Contact / Hire Me" form opens an email to this address. CHANGE IT.
-    contactEmail: 'your.email@example.com',
+    // The "Contact / Hire Me" Gmail button sends to this address.
+    contactEmail: 'ghulamshabeer03472889307@gmail.com',
+    // WhatsApp number in international format, digits only (no +, spaces or dashes).
+    whatsappNumber: '923420787913',
+    linkedinUrl: 'https://www.linkedin.com/in/ghulamshabeer-dev/',
+    facebookUrl: 'https://www.facebook.com/profile.php?id=61561672835725',
     portfolioUrl: 'https://ghulam-shabeer-30zxjkf.gamma.site/',
     defaultFiverrUrl: 'https://www.fiverr.com/your_username', // placeholder until you save yours in Settings
     ownerName: 'Ghulam Shabeer',
@@ -2113,15 +2117,79 @@
 
   /* ---------------------------------------------------------
      11. CONTACT / HIRE ME MODAL
+     Step 1: validate the form  ->  Step 2: "Send via" panel
+     (Gmail / WhatsApp / LinkedIn / Facebook, Copy Message, Edit Form)
      --------------------------------------------------------- */
   function bindContact() {
+    const modal = $('#hire-modal');
     const form = $('#contact-form');
+    const panel = $('#contact-send-panel');
+    if (!modal || !form || !panel) return;
+
     const name = $('#contact-name');
     const email = $('#contact-email');
     const type = $('#contact-type');
     const message = $('#contact-message');
+    const intro = $('#hire-intro');
+    const summaryEl = $('#contact-summary');
+    const note = $('#contact-send-note');
+    const dialog = $('.modal__dialog', modal);
+
+    const INTRO_FORM = 'Tell me about your project, then choose how to send it: Gmail, WhatsApp, LinkedIn or Facebook.';
+    const INTRO_SEND = 'Looks good! Pick a channel below. You can still go back and edit your details.';
+    const enc = encodeURIComponent;
+
+    let inquiry = null;  // { subject, text, name }
+    let used = false;    // true once something was sent/copied -> form is cleared on next open
+
     clearErrorOnInput(form);
 
+    /** Switch between the form view and the "Send via" view. */
+    function showView(view) {
+      const sending = view === 'send';
+      form.hidden = sending;
+      panel.hidden = !sending;
+      intro.textContent = sending ? INTRO_SEND : INTRO_FORM;
+      setNote('');
+      if (dialog) dialog.scrollTop = 0;
+    }
+
+    function setNote(text, warn) {
+      note.textContent = text || '';
+      note.classList.toggle('send-note--warn', !!(text && warn));
+    }
+
+    /** Builds the formatted inquiry from the (already validated) fields. */
+    function buildInquiry() {
+      const n = name.value.trim();
+      const em = email.value.trim();
+      const t = type.value;
+      const m = message.value.trim();
+      return {
+        name: n,
+        subject: `Project inquiry: ${t}`,
+        text: [
+          `Project inquiry: ${t}`,
+          '',
+          `Name: ${n}`,
+          `Email: ${em || 'Not provided'}`,
+          `Project type: ${t}`,
+          '',
+          'Message:',
+          m
+        ].join('\n')
+      };
+    }
+
+    /** WhatsApp number as digits only; returns '' while it is still a placeholder / invalid. */
+    function whatsappDigits() {
+      const d = String(CONFIG.whatsappNumber || '').replace(/\D/g, '').replace(/^0+/, '');
+      return /^\d{8,15}$/.test(d) ? d : '';
+    }
+
+    const isPlaceholderEmail = () => !isEmail(CONFIG.contactEmail || '') || /@example\.com$/i.test(CONFIG.contactEmail);
+
+    /* ---- Step 1: submit -> validate -> show the Send via panel ---- */
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       clearAllErrors(form);
@@ -2129,20 +2197,90 @@
       const fail = (input, msg) => { setError(input, msg); firstInvalid = firstInvalid || input; };
 
       if (!name.value.trim()) fail(name, 'Please enter your name.');
-      if (!email.value.trim()) fail(email, 'Please enter your email.');
-      else if (!isEmail(email.value.trim())) fail(email, 'Enter a valid email address.');
+      // Email is optional, but if it is filled in it must be valid.
+      if (email.value.trim() && !isEmail(email.value.trim())) fail(email, 'Enter a valid email address, or leave it empty.');
       if (!message.value.trim()) fail(message, 'Please write a short message.');
       if (firstInvalid) { firstInvalid.focus(); return; }
 
-      const subject = `Project inquiry: ${type.value}`;
-      const body = `${message.value.trim()}\n\n— ${name.value.trim()}\nReply to: ${email.value.trim()}\nProject type: ${type.value}`;
-      openExternal(`mailto:${CONFIG.contactEmail}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`);
-
-      logActivity(`Contact form prepared for ${name.value.trim()}`);
-      toast('Opening your email app…', 'info');
-      form.reset();
-      closeModal($('#hire-modal'));
+      inquiry = buildInquiry();
+      summaryEl.textContent = inquiry.text;
+      logActivity(`Contact inquiry prepared for ${inquiry.name}`);
+      showView('send');
+      const first = $('#send-gmail-btn');
+      if (first) setTimeout(() => first.focus(), 40);
     });
+
+    /* ---- Step 2: channel actions ---- */
+    async function copyAndOpen(label, url) {
+      // Start the copy and open the tab in the same click so browsers don't block the new tab.
+      const copying = copyText(inquiry.text);
+      openExternal(url);
+      const ok = await copying;
+      toast(ok
+        ? `Copied! Opening ${label}: press Ctrl+V to paste your message.`
+        : `Opening ${label}, but copying failed. Go back and use "Copy Message".`,
+        ok ? 'success' : 'info', 4200);
+      return ok;
+    }
+
+    async function sendVia(channel) {
+      if (!inquiry) return;
+      setNote('');
+
+      if (channel === 'gmail') {
+        openExternal(`https://mail.google.com/mail/?view=cm&fs=1&to=${enc(CONFIG.contactEmail)}&su=${enc(inquiry.subject)}&body=${enc(inquiry.text)}`);
+        toast('Opening Gmail compose…', 'info');
+        if (isPlaceholderEmail()) {
+          setNote('Heads up: CONFIG.contactEmail in app.js is still a placeholder. Set your real email so Gmail addresses the message to you.', true);
+        }
+      } else if (channel === 'whatsapp') {
+        const digits = whatsappDigits();
+        if (digits) {
+          openExternal(`https://wa.me/${digits}?text=${enc(inquiry.text)}`);
+          toast('Opening WhatsApp…', 'info');
+        } else {
+          // Placeholder number: still useful. Copy the text and open WhatsApp's "pick a contact" screen.
+          const copying = copyText(inquiry.text);
+          openExternal(`https://wa.me/?text=${enc(inquiry.text)}`);
+          const ok = await copying;
+          setNote('WhatsApp number is not set yet (CONFIG.whatsappNumber in app.js). WhatsApp opened without a recipient: choose a contact' + (ok ? ' (your message is also copied).' : '.'), true);
+          toast('WhatsApp number not set. Choose a contact in WhatsApp.', 'info', 4200);
+        }
+      } else if (channel === 'linkedin') {
+        await copyAndOpen('LinkedIn', CONFIG.linkedinUrl);
+      } else if (channel === 'facebook') {
+        await copyAndOpen('Facebook', CONFIG.facebookUrl);
+      } else {
+        return;
+      }
+
+      used = true;
+      const labels = { gmail: 'Gmail', whatsapp: 'WhatsApp', linkedin: 'LinkedIn', facebook: 'Facebook' };
+      logActivity(`Contact inquiry from ${inquiry.name} sent via ${labels[channel]}`);
+    }
+
+    panel.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-send]');
+      if (btn) sendVia(btn.dataset.send);
+    });
+
+    $('#send-copy-btn').addEventListener('click', async () => {
+      if (!inquiry) return;
+      const ok = await copyText(inquiry.text);
+      if (ok) { used = true; toast('Message copied to clipboard'); }
+      else toast('Could not copy automatically. Select the text above and copy it.', 'error');
+    });
+
+    $('#send-edit-btn').addEventListener('click', () => {
+      showView('form');
+      setTimeout(() => name.focus(), 40);
+    });
+
+    /* ---- Every time the modal opens: start on the form; clear it if the last inquiry was already used ---- */
+    modalHooks['hire-modal'] = () => {
+      if (used) { form.reset(); clearAllErrors(form); inquiry = null; used = false; }
+      showView('form');
+    };
   }
 
   /* ---------------------------------------------------------
