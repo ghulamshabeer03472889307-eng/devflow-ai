@@ -757,6 +757,22 @@
     </div>
   </div>
 
+  <!-- =====================================================
+       WELCOME CARD (shown on every load / reload; app.js fades it out after ~2s, click to dismiss)
+       ===================================================== -->
+  <div class="welcome" id="welcome-screen" role="status" aria-live="polite">
+    <div class="welcome__card">
+      <div class="welcome__logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+      </div>
+      <p class="welcome__eyebrow">DevFlow AI</p>
+      <h2 class="welcome__title">Welcome back, <span id="welcome-name">Ghulam Shabeer</span> ⚡</h2>
+      <p class="welcome__sub">Command Center Ready</p>
+      <div class="welcome__bar" aria-hidden="true"><span></span></div>
+      <button class="welcome__dismiss" id="welcome-dismiss" type="button">Tap anywhere to continue</button>
+    </div>
+  </div>
+
   <!-- Toast notifications (messages injected by app.js) -->
   <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="true"></div>
 

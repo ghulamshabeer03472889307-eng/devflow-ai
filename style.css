@@ -757,6 +757,229 @@ html[data-theme="dark"] .toast { background: #f4f4f5; color: #09090b; }
 
 /* Print: show only the active panel */
 @media print {
-  .sidebar, .topbar, .footer, .overlay, .toast-region { display: none !important; }
+  .sidebar, .topbar, .footer, .overlay, .toast-region, .welcome { display: none !important; }
   .main { margin: 0; }
+}
+
+/* =========================================================
+   11. UPGRADE: responsive polish, button animations, welcome card
+   (appended last on purpose: these rules refine the ones above)
+   ========================================================= */
+
+/* ---------- 11a. No horizontal overflow, flexible children ---------- */
+html { overflow-x: hidden; }
+body { overflow-x: clip; }
+.main, .content, .tab-panel, .card, .split > *, .two-col > *, .field, .item__main { min-width: 0; }
+.item__title, .item__meta, .toast, .reminder-item__text { overflow-wrap: anywhere; }
+img, video, canvas { max-width: 100%; }
+
+/* ---------- 11b. Animations: buttons, links, nav, cards ---------- */
+.btn, .chip, .icon-btn, .nav-item, .qa-btn, .quick-action,
+.card, .stat-card, .project-card, .item, a {
+  transition:
+    transform .22s var(--ease),
+    box-shadow .22s var(--ease),
+    background-color .2s var(--ease),
+    border-color .2s var(--ease),
+    color .2s var(--ease),
+    opacity .2s var(--ease),
+    filter .2s var(--ease);
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Sheen that sweeps across a button on hover (sits behind the text, never changes layout) */
+.btn {
+  --sheen: rgba(255, 255, 255, .38);
+  position: relative; overflow: hidden; isolation: isolate;
+}
+.btn--secondary, .btn--ghost, .btn--danger {
+  --sheen: color-mix(in srgb, var(--brand) 14%, transparent);
+}
+.btn::before {
+  content: ""; position: absolute; top: 0; left: -60%; z-index: -1;
+  width: 50%; height: 100%; pointer-events: none; opacity: 0;
+  background: linear-gradient(105deg, transparent, var(--sheen), transparent);
+  transform: translateX(0) skewX(-20deg);
+  transition: transform .7s var(--ease), opacity .3s var(--ease);
+}
+
+/* Hover effects only on devices that really hover (no "sticky" hover after a tap) */
+@media (hover: hover) and (pointer: fine) {
+  .btn:hover:not([disabled]),
+  .chip:hover,
+  .icon-btn:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 8px 18px rgba(15, 23, 42, .14);
+  }
+  html[data-theme="dark"] .btn:hover:not([disabled]),
+  html[data-theme="dark"] .chip:hover,
+  html[data-theme="dark"] .icon-btn:hover { box-shadow: 0 8px 20px rgba(0, 0, 0, .55); }
+
+  .btn--primary:hover:not([disabled]) { box-shadow: 0 8px 20px color-mix(in srgb, var(--brand) 40%, transparent); }
+  .btn--fiverr:hover:not([disabled]) { box-shadow: 0 8px 20px rgba(29, 191, 115, .4); }
+  .btn--ai:hover:not([disabled]) { box-shadow: 0 8px 22px rgba(99, 102, 241, .5); }
+
+  .btn:hover:not([disabled])::before { opacity: 1; transform: translateX(420%) skewX(-20deg); }
+
+  .nav-item:hover { transform: translateY(-1px); }
+  .qa-btn:hover, .quick-action:hover { transform: translateY(-2px); box-shadow: var(--shadow); }
+  .card:not(form):hover { transform: translateY(-2px); box-shadow: var(--shadow); border-color: var(--border-strong); }
+}
+
+/* Crisp press feedback (kept after the hover rules so it wins while pressing) */
+.btn:active:not([disabled]),
+.chip:active,
+.icon-btn:active { transform: scale(.97); box-shadow: var(--shadow-sm); }
+.nav-item:active, .qa-btn:active, .quick-action:active { transform: scale(.98); }
+
+/* Clear keyboard focus */
+.btn:focus-visible, .chip:focus-visible, .icon-btn:focus-visible, .nav-item:focus-visible, .qa-btn:focus-visible {
+  outline: 2px solid var(--brand); outline-offset: 2px;
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--brand) 25%, transparent);
+}
+
+/* Text links: underline fades in on hover */
+a:not(.btn) {
+  text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px;
+  transition: color .2s var(--ease), text-decoration-color .2s var(--ease), opacity .2s var(--ease);
+}
+a:not(.btn):hover { text-decoration-color: currentColor; }
+
+/* ---------- 11c. Welcome card shown on every load / reload ---------- */
+.welcome {
+  position: fixed; inset: 0; z-index: 400;
+  display: grid; place-items: center; padding: 20px; cursor: pointer;
+  background: color-mix(in srgb, var(--bg) 78%, transparent);
+  -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+  /* welcomeFailsafe hides it by itself after 3s even if JavaScript never runs */
+  animation: welcomeFadeIn .35s var(--ease) both, welcomeFailsafe .5s ease 3s forwards;
+}
+.welcome.is-leaving { pointer-events: none; animation: welcomeOut .5s var(--ease) forwards; }
+
+.welcome__card {
+  position: relative; overflow: hidden;
+  width: min(92vw, 420px); padding: 30px 26px 20px; text-align: center;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 20px;
+  box-shadow: var(--shadow-lg);
+  animation: welcomeCardIn .6s cubic-bezier(.2, .9, .3, 1.15) both;
+}
+.welcome__card::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(360px 160px at 50% -10%, color-mix(in srgb, var(--brand) 22%, transparent), transparent 70%);
+}
+.welcome.is-leaving .welcome__card { animation: welcomeCardOut .45s var(--ease) forwards; }
+html[data-theme="dark"] .welcome__card {
+  box-shadow: 0 0 0 1px rgba(129, 140, 248, .28), var(--shadow-lg);
+}
+
+.welcome__logo {
+  position: relative; display: grid; place-items: center;
+  width: 58px; height: 58px; margin: 0 auto 14px; border-radius: 16px; color: #fff;
+  background: linear-gradient(135deg, #6366f1, #8b5cf6);
+  box-shadow: 0 8px 22px rgba(99, 102, 241, .45);
+  animation: welcomePulse 1.8s ease-in-out infinite;
+}
+.welcome__eyebrow {
+  position: relative; margin-bottom: 6px; color: var(--text-3);
+  font-size: .76rem; font-weight: 700; letter-spacing: .14em; text-transform: uppercase;
+}
+.welcome__title {
+  position: relative; font-size: 1.45rem; line-height: 1.25; letter-spacing: -.02em;
+  background: linear-gradient(90deg, var(--text), var(--brand));
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.welcome__sub { position: relative; margin-top: 6px; color: var(--text-2); font-weight: 600; }
+.welcome__bar {
+  position: relative; height: 4px; margin: 20px 4px 6px; border-radius: 999px;
+  background: var(--surface-2); overflow: hidden;
+}
+.welcome__bar span {
+  display: block; height: 100%; border-radius: inherit; transform-origin: left center;
+  background: linear-gradient(90deg, #6366f1, #8b5cf6);
+  animation: welcomeBar 2.2s linear forwards;
+}
+.welcome__dismiss {
+  position: relative; margin-top: 8px; padding: 8px 12px; background: none; border: 0;
+  color: var(--text-3); font-size: .78rem; border-radius: 8px;
+}
+.welcome__dismiss:hover { color: var(--text); }
+
+@keyframes welcomeFadeIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes welcomeFailsafe { to { opacity: 0; visibility: hidden; pointer-events: none; } }
+@keyframes welcomeOut { from { opacity: 1; } to { opacity: 0; visibility: hidden; } }
+@keyframes welcomeCardIn { from { opacity: 0; transform: translateY(24px) scale(.94); } to { opacity: 1; transform: none; } }
+@keyframes welcomeCardOut { to { opacity: 0; transform: translateY(-10px) scale(.97); } }
+@keyframes welcomePulse {
+  0%, 100% { transform: scale(1); box-shadow: 0 8px 22px rgba(99, 102, 241, .45); }
+  50% { transform: scale(1.06); box-shadow: 0 10px 30px rgba(99, 102, 241, .65); }
+}
+@keyframes welcomeBar { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+
+/* ---------- 11d. Tablet (601px - 1024px) ---------- */
+@media (min-width: 601px) and (max-width: 1024px) {
+  .content { padding: 24px 20px; }
+  .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .project-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .previews { width: 100%; max-width: 680px; margin-inline: auto; }
+}
+@media (min-width: 601px) and (max-width: 900px) {
+  .quick-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* ---------- 11e. Desktop (> 1024px): keep four stat cards ---------- */
+@media (min-width: 1025px) {
+  .stats-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+/* ---------- 11f. Mobile (<= 600px) ---------- */
+@media (max-width: 600px) {
+  body { font-size: 15px; }
+  .content { padding: 16px 12px; }
+  .topbar { padding: 0 12px; }
+  .topbar__title h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1.1rem; }
+  .sidebar { width: min(86vw, 320px); }
+
+  /* Comfortable tap targets */
+  .btn, .chip, .nav-item, .qa-btn, .quick-action { min-height: 44px; }
+  .btn--sm { min-height: 44px; padding: 10px 14px; }
+  .icon-btn { width: 44px; height: 44px; }
+  input[type="text"], input[type="url"], input[type="email"], input[type="search"],
+  input[type="password"], input[type="date"], select { min-height: 44px; }
+  input, select, textarea { font-size: 16px; } /* stops iOS from zooming into fields */
+  textarea { min-height: 120px; }
+  input[type="file"] { min-height: 48px; }
+
+  /* Stacked layouts */
+  .field-row, .field-row--3, .stats-grid, .quick-actions, .project-grid { grid-template-columns: 1fr; }
+  .btn-row .btn,
+  .portfolio-actions .btn,
+  .ai-bar .btn, .ai-bar select,
+  .reminder-banner__actions .btn { width: 100%; }
+  .item__actions .btn, .inline-input .btn { flex: 1 1 calc(50% - 6px); }
+  .toolbar > * { flex: 1 1 100%; }
+  .key-row .btn { width: auto; flex: 0 0 auto; }
+  .hero-card { padding: 18px; }
+
+  /* Modals fit small screens and scroll inside */
+  .modal { padding: 10px; }
+  .modal__dialog {
+    padding: 20px 16px;
+    max-height: calc(100vh - 20px);
+    max-height: calc(100dvh - 20px);
+    -webkit-overflow-scrolling: touch;
+  }
+  .modal__dialog h3 { padding-right: 44px; }
+
+  /* Social previews */
+  .social-card__actions { font-size: .74rem; padding: 4px; }
+  .social-card__actions span { padding: 8px 4px; }
+}
+
+/* ---------- 11g. Reduced motion: no movement, no sheen ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .btn:hover, .btn:active, .chip:hover, .chip:active, .icon-btn:hover, .icon-btn:active,
+  .nav-item:hover, .nav-item:active, .qa-btn:hover, .qa-btn:active, .quick-action:hover,
+  .card:hover, .stat-card:hover, .project-card:hover { transform: none !important; }
+  .btn::before { display: none; }
+  .welcome__card, .welcome__logo, .welcome__bar span { animation: none !important; }
 }

@@ -2668,12 +2668,40 @@
     }
   }
 
+  /** Startup welcome card: fades out by itself after ~2.2s. Click, tap or Esc dismisses it at once. */
+  function showWelcome() {
+    const el = $('#welcome-screen');
+    if (!el) return;
+    const nameEl = $('#welcome-name');
+    if (nameEl) nameEl.textContent = state.profile.author || CONFIG.ownerName;
+
+    let closed = false;
+    let timer = null;
+
+    function onKey(e) {
+      if (e.key === 'Escape') close();
+    }
+    function close() {
+      if (closed) return;
+      closed = true;
+      clearTimeout(timer);
+      document.removeEventListener('keydown', onKey);
+      el.classList.add('is-leaving');
+      setTimeout(() => el.remove(), 600); // after the CSS fade-out has finished
+    }
+
+    el.addEventListener('click', close);
+    document.addEventListener('keydown', onKey);
+    timer = setTimeout(close, 2200);
+  }
+
   function init() {
     applyTheme(document.documentElement.getAttribute('data-theme') || 'light');
     safely('footer year', () => { $('#year').textContent = new Date().getFullYear(); });
 
     loadState();
     safely('profile links', applyProfileLinks);
+    safely('welcome card', showWelcome);
 
     safely('global handlers', bindGlobal);
     safely('social studio', bindSocial);
