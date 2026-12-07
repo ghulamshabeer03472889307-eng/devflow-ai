@@ -983,3 +983,204 @@ html[data-theme="dark"] .welcome__card {
   .btn::before { display: none; }
   .welcome__card, .welcome__logo, .welcome__bar span { animation: none !important; }
 }
+/* =========================================================
+   SMOOTH ANIMATIONS, WELCOME NOTE, HIRE CHANNELS & RESPONSIVE
+   ========================================================= */
+
+/* Smooth transitions on all buttons, nav items, cards & links */
+.btn,
+.icon-btn,
+.nav-item,
+.qa-btn,
+.chip,
+.card,
+.stat-card,
+a {
+  transition:
+    transform 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.18s ease,
+    border-color 0.18s ease,
+    color 0.18s ease,
+    opacity 0.2s ease;
+}
+
+.btn:hover:not(:disabled),
+.icon-btn:hover:not(:disabled),
+.qa-btn:hover,
+.chip:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.12);
+}
+
+.btn:active:not(:disabled),
+.icon-btn:active:not(:disabled),
+.qa-btn:active,
+.chip:active,
+.nav-item:active {
+  transform: scale(0.97);
+}
+
+.stat-card:hover,
+.card:hover {
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.08);
+}
+
+/* Animated Startup / Reload Welcome Note */
+.welcome-note {
+  position: fixed;
+  top: 1rem;
+  right: 1rem;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  max-width: min(92vw, 380px);
+  padding: 0.8rem 1rem;
+  border-radius: 0.85rem;
+  background: var(--surface, #ffffff);
+  color: var(--text, #09090b);
+  border: 1px solid rgba(79, 70, 229, 0.28);
+  box-shadow: 0 14px 34px rgba(15, 23, 42, 0.18);
+  animation: welcomeIn 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.welcome-note.is-hiding {
+  opacity: 0;
+  transform: translateY(-10px) scale(0.97);
+  transition: opacity 0.28s ease, transform 0.28s ease;
+}
+
+.welcome-note__badge {
+  display: grid;
+  place-items: center;
+  width: 2.2rem;
+  height: 2.2rem;
+  border-radius: 0.65rem;
+  background: rgba(79, 70, 229, 0.14);
+  font-size: 1.1rem;
+  flex-shrink: 0;
+}
+
+.welcome-note__text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.welcome-note__text strong {
+  font-size: 0.92rem;
+}
+
+.welcome-note__text small {
+  font-size: 0.78rem;
+  opacity: 0.78;
+}
+
+.welcome-note__close {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 0.95rem;
+  cursor: pointer;
+  padding: 0.25rem 0.4rem;
+  border-radius: 0.4rem;
+  opacity: 0.7;
+}
+
+.welcome-note__close:hover {
+  opacity: 1;
+  background: rgba(128, 128, 128, 0.15);
+}
+
+@keyframes welcomeIn {
+  from {
+    opacity: 0;
+    transform: translateY(-14px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Hire Modal Channel Options */
+.hire-preview {
+  white-space: pre-wrap;
+  word-break: break-word;
+  padding: 0.75rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border, #e4e4e7);
+  background: var(--surface-alt, #f4f4f5);
+  font-size: 0.86rem;
+  margin: 0.75rem 0 1rem;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.hire-channel-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.625rem;
+  margin-bottom: 0.75rem;
+}
+
+/* Tablet (601px - 1024px) */
+@media (max-width: 1024px) {
+  .stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .split {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Mobile (<= 600px) */
+@media (max-width: 600px) {
+  html,
+  body {
+    overflow-x: hidden;
+  }
+
+  .stats-grid,
+  .two-col,
+  .field-row,
+  .field-row--3,
+  .hire-channel-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .btn-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .btn-row .btn {
+    width: 100%;
+    justify-content: center;
+    min-height: 44px;
+  }
+
+  .welcome-note {
+    left: 0.75rem;
+    right: 0.75rem;
+    top: 0.75rem;
+    max-width: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn,
+  .icon-btn,
+  .nav-item,
+  .qa-btn,
+  .chip,
+  .card,
+  .stat-card,
+  .welcome-note,
+  a {
+    transition: none !important;
+    animation: none !important;
+  }
+}
