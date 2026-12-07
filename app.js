@@ -35,7 +35,7 @@
     defaultFiverrUrl: 'https://www.fiverr.com/your_username', // placeholder until you save yours in Settings
     ownerName: 'Ghulam Shabeer',
     ownerHeadline: 'WordPress, WooCommerce & Frontend Developer',
-    defaultModel: 'gemini-3.5-flash-lite',
+    defaultModel: 'gemini-3.8-flash',
     geminiBase: 'https://generativelanguage.googleapis.com/v1beta/models/',
     maxActivity: 15
   };
@@ -921,11 +921,54 @@
     return esc(text).replace(/(^|\s)(#[\p{L}\p{N}_]+)/gu, '$1<span class="hashtag">$2</span>');
   }
 
+  /**
+   * Post body + hashtags as one clean text. A hashtag that is already inside the body
+   * (or repeated in the hashtag box) is not added a second time.
+   */
   const buildPostText = (content, hashtags) => {
-    const c = String(content || '').trim();
-    const h = String(hashtags || '').trim();
-    return h ? `${c}\n\n${h}` : c;
+    const body = String(content || '').trim();
+    const seen = new Set((body.match(/#[\p{L}\p{N}_]+/gu) || []).map((t) => t.toLowerCase()));
+    const extra = [];
+    String(hashtags || '').split(/\s+/).filter(Boolean).forEach((raw) => {
+      const tag = raw.startsWith('#') ? raw : '#' + raw;
+      const key = tag.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      extra.push(tag);
+    });
+    if (!extra.length) return body;
+    return body ? `${body}\n\n${extra.join(' ')}` : extra.join(' ');
   };
+
+  /* ----- One-click "Copy & Open" publishing ----- */
+  const PLATFORMS = {
+    linkedin: { name: 'LinkedIn', url: 'https://www.linkedin.com/feed/?shareActive=true' },
+    facebook: { name: 'Facebook', url: 'https://www.facebook.com/' }
+  };
+  const pasteShortcut = () => (/Mac|iPhone|iPad|iPod/i.test(navigator.userAgent) ? 'Cmd+V' : 'Ctrl+V');
+
+  /**
+   * Copies the post text, then opens the platform in a new tab.
+   * The copy starts first, inside the click, so browsers allow clipboard access.
+   * Returns true if the text was copied.
+   */
+  async function copyAndOpenPlatform(platform, { content, hashtags, hasImage }) {
+    const info = PLATFORMS[platform] || PLATFORMS.linkedin;
+    const text = buildPostText(content, hashtags);
+    if (!text) return false;
+
+    const copying = copyText(text);
+    openExternal(info.url); // anchor with rel="noopener noreferrer", opens a new tab
+    const ok = await copying;
+
+    const imageNote = hasImage ? ' Remember to attach your image too.' : '';
+    if (ok) {
+      toast(`Copied for ${info.name}! Opening ${info.name} — press ${pasteShortcut()} to paste.${imageNote}`, 'success', 6500);
+    } else {
+      toast(`Could not copy automatically. ${info.name} is opening: copy the text from the editor and paste it manually.${imageNote}`, 'error', 7500);
+    }
+    return ok;
+  }
 
   const statusClass = (status) => 'badge--' + String(status).toLowerCase();
 
@@ -1146,6 +1189,7 @@
             <p class="item__excerpt">${esc(p.content)}</p>
           </div>
           <div class="item__actions">
+            <button class="btn btn--secondary btn--sm" type="button" data-action="publish-post" data-id="${esc(p.id)}" title="Copy and open ${p.target === 'facebook' ? 'Facebook' : 'LinkedIn'}">Copy &amp; Open</button>
             <button class="btn btn--secondary btn--sm" type="button" data-action="edit-post" data-id="${esc(p.id)}">Edit</button>
             <button class="btn btn--secondary btn--sm" type="button" data-action="copy-post" data-id="${esc(p.id)}">Copy</button>
             <button class="btn btn--danger btn--sm" type="button" data-action="delete-post" data-id="${esc(p.id)}">Delete</button>
@@ -1193,6 +1237,7 @@
           </div>
           <div class="item__actions">
             ${primary}
+            <button class="btn btn--secondary btn--sm" type="button" data-action="publish-post" data-id="${esc(p.id)}" title="Copy and open ${p.target === 'facebook' ? 'Facebook' : 'LinkedIn'}">Copy &amp; Open</button>
             <button class="btn btn--secondary btn--sm" type="button" data-action="edit-post" data-id="${esc(p.id)}">Review</button>
             <button class="btn btn--secondary btn--sm" type="button" data-action="queue-posted" data-id="${esc(p.id)}">Mark Posted</button>
             <button class="btn btn--ghost btn--sm" type="button" data-action="queue-unschedule" data-id="${esc(p.id)}">Remove</button>
@@ -1239,6 +1284,26 @@
     else toast('Approved, but copying failed. Select the text in the editor and copy it manually.', 'error', 4500);
   }
 
+  /** "Copy & Open LinkedIn / Facebook" buttons of the editor. Does not change the post's status. */
+  async function publishFromEditor(platform) {
+    if (postImageBusy) {
+      toast('Your image is still being processed. Try again in a second.', 'info');
+      return;
+    }
+    if (!P.content.value.trim()) {
+      showPostError('Please write your post content first.');
+      P.content.focus();
+      return;
+    }
+    clearPostError();
+    setPreview(platform); // keep the preview and "Copy format" in line with what was copied
+    await copyAndOpenPlatform(platform, {
+      content: P.content.value,
+      hashtags: P.hashtags.value,
+      hasImage: !!postImage
+    });
+  }
+
   /** Approves a saved post straight from the queue and copies it. */
   async function approveStoredPost(id) {
     if (id === editingPostId) { await approveFromEditor(); return; } // keep the editor and storage in sync
@@ -1269,6 +1334,11 @@
         toast(ok ? 'Post copied to clipboard' : 'Copy failed. Please copy it manually.', ok ? 'success' : 'error');
         break;
       }
+
+      case 'publish-post':
+        // Uses the post's own platform. No await before this call, so the click still counts for the clipboard.
+        await copyAndOpenPlatform(post.target, { content: post.content, hashtags: post.hashtags, hasImage: !!post.image });
+        break;
 
       case 'queue-approve':
         await approveStoredPost(post.id);
@@ -1395,6 +1465,8 @@
     });
 
     $('#approve-copy-btn').addEventListener('click', approveFromEditor);
+    $('#open-linkedin-btn').addEventListener('click', () => publishFromEditor('linkedin'));
+    $('#open-facebook-btn').addEventListener('click', () => publishFromEditor('facebook'));
 
     $('#clear-post-btn').addEventListener('click', () => {
       resetEditor();
