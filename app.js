@@ -35,7 +35,7 @@
     defaultFiverrUrl: 'https://www.fiverr.com/your_username', // placeholder until you save yours in Settings
     ownerName: 'Ghulam Shabeer',
     ownerHeadline: 'WordPress, WooCommerce & Frontend Developer',
-    defaultModel: 'gemini-3.8-flash',
+    defaultModel: 'gemini-3.5-flash-lite',
     geminiBase: 'https://generativelanguage.googleapis.com/v1beta/models/',
     maxActivity: 15
   };
